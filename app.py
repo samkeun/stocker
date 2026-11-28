@@ -38,6 +38,20 @@ def 주가(코드):
 
 
 def 후보찾기(입력):
+    """종목 후보와, 영문 자판으로 친 것을 한글로 바꿨다면 바꾼 글자를 함께 돌려줌"""
+    결과 = _후보찾기(입력)
+    한글없음 = not any("가" <= ch <= "힣" or "ㄱ" <= ch <= "ㅣ" for ch in 입력)
+    if 결과 or not 한글없음 or not any(ch.isalpha() for ch in 입력):
+        return 결과, None
+    for 변환 in dict.fromkeys([sc.영타_한글(입력), sc.영타_한글(입력.lower())]):
+        if 변환 != 입력:
+            r = _후보찾기(변환)
+            if r:
+                return r, 변환
+    return [], None
+
+
+def _후보찾기(입력):
     입력 = 입력.strip()
     목록 = 종목목록()
     if 입력.isdigit() and len(입력) == 6:
@@ -310,18 +324,32 @@ with st.form("입력"):
     입력 = st.text_input("종목명 (여러 개는 쉼표로 구분)", placeholder="예: 삼성전자, 에코프로비엠")
     눌림 = 꽉차게(st.form_submit_button, "판단하기", type="primary")
 
+# 입력칸: 휴대폰 자동 대문자·자동 수정 끄기 (영문으로 쳐도 한글 변환이 정확하도록)
+import streamlit.components.v1 as components
+components.html("""<script>
+try {
+  const doc = window.parent.document;
+  const fix = () => doc.querySelectorAll('input[type="text"], input:not([type])').forEach(e => {
+    e.setAttribute('autocapitalize', 'off'); e.setAttribute('autocorrect', 'off');
+    e.setAttribute('spellcheck', 'false'); e.setAttribute('lang', 'ko'); });
+  fix(); new MutationObserver(fix).observe(doc.body, {childList: true, subtree: true});
+} catch (e) {}
+</script>""", height=0)
+
 if 눌림 and 입력.strip():
     st.session_state["검색"] = [x.strip() for x in 입력.split(",") if x.strip()]
 
 for 항목 in st.session_state.get("검색", []):
     try:
-        후보 = 후보찾기(항목)
+        후보, 변환 = 후보찾기(항목)
     except Exception as ex:
         st.error(f"종목 목록을 불러오지 못했습니다 ({ex}). 인터넷 연결을 확인하세요.")
         break
     if not 후보:
         st.warning(f"'{항목}' 종목을 찾을 수 없습니다. 이름을 다시 확인하세요.")
         continue
+    if 변환:
+        st.caption(f"⌨️ 영문으로 입력되어 '{항목}' → **'{변환}'**(으)로 바꿔 찾았습니다.")
     if len(후보) > 1:
         선택 = st.selectbox(f"'{항목}'(으)로 찾은 종목이 여러 개입니다. 골라 주세요:",
                           ["선택하세요"] + [f"{n} ({c})" for c, n in 후보], key=f"sel_{항목}")
