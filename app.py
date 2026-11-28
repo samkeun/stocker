@@ -280,6 +280,14 @@ def 한종목(코드, 이름):
 # ─────────────────────────────────────────────
 # 화면
 # ─────────────────────────────────────────────
+# 종목명 입력칸: 입력 글자를 굵고 크게 (안내 문구는 보통 굵기)
+st.markdown("""<style>
+div[data-testid="stTextInput"] input, .stTextInput input {
+    font-size: 21px !important; font-weight: 700 !important; height: 2.4em; }
+div[data-testid="stTextInput"] input::placeholder, .stTextInput input::placeholder {
+    font-size: 17px; font-weight: 400; }
+</style>""", unsafe_allow_html=True)
+
 # 제목: 화면 폭에 맞춰 글자 크기가 줄어들어 모바일에서도 항상 한 줄
 st.markdown(
     "<div style='font-size:clamp(20px, 7.5vw, 44px);font-weight:700;white-space:nowrap;"
