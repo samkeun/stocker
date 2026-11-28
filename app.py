@@ -336,6 +336,116 @@ try {
 } catch (e) {}
 </script>""", height=0)
 
+# 입력칸 자동완성: 입력한 글자로 시작하는 종목을 입력칸 아래에 펼쳐 보여줌
+# (쉼표로 여러 개 입력할 때는 마지막 쉼표 뒤 글자로 찾음. ↑↓·Enter·클릭으로 선택, Esc로 닫기)
+import json
+try:
+    _이름들 = {}
+    for _c, _n in 종목목록():
+        _이름들.setdefault(_n, _c)
+    _자동완성 = sorted(([n, c] for n, c in _이름들.items()), key=lambda x: x[0])
+except Exception:
+    _자동완성 = []
+_자동완성_json = json.dumps(_자동완성, ensure_ascii=False).replace("</", "<\\/")
+components.html("""<script>
+const NAMES = """ + _자동완성_json + """;
+function main() {
+  const doc = document, W = window;
+  if (W.__stockAc) return;            // 한 번만 설치
+  W.__stockAc = true;
+  const box = doc.createElement('div');
+  box.id = 'stock-ac';
+  box.style.cssText = 'position:fixed;display:none;z-index:999999;max-height:320px;overflow-y:auto;'
+    + 'border:1px solid rgba(128,128,128,.4);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.18);'
+    + 'font-size:17px;-webkit-overflow-scrolling:touch;';
+  doc.body.appendChild(box);
+  const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  const norm = s => s.replace(/\\s/g, '').toUpperCase();
+  let inp = null, items = [], idx = -1, lastQ = null;
+
+  const split = v => { const i = v.lastIndexOf(','); return {head: i < 0 ? '' : v.slice(0, i + 1), tok: v.slice(i + 1)}; };
+  const hide = () => { box.style.display = 'none'; items = []; idx = -1; lastQ = null; };
+  const place = () => {
+    if (!inp || box.style.display === 'none') return;
+    const r = inp.getBoundingClientRect();
+    box.style.left = r.left + 'px'; box.style.top = (r.bottom + 3) + 'px'; box.style.width = r.width + 'px';
+  };
+  const paint = () => {
+    [...box.children].forEach((d, i) => {
+      d.style.background = i === idx ? 'rgba(255,75,75,.15)' : 'transparent';
+      if (i === idx) d.scrollIntoView({block: 'nearest'});
+    });
+  };
+  const render = () => {
+    if (!inp) return;
+    const q = norm(split(inp.value).tok);
+    if (!q) { hide(); return; }
+    if (q === lastQ && box.style.display !== 'none') return;
+    lastQ = q;
+    const all = W.__stockNames || [];
+    items = all.filter(([n, c]) => norm(n).startsWith(q) || c.startsWith(q)).slice(0, 50);
+    if (!items.length || (items.length === 1 && norm(items[0][0]) === q)) { box.style.display = 'none'; return; }
+    idx = -1; box.innerHTML = '';
+    const cs = getComputedStyle(inp);
+    box.style.background = cs.backgroundColor && cs.backgroundColor !== 'rgba(0, 0, 0, 0)' ? cs.backgroundColor : '#fff';
+    box.style.color = cs.color;
+    const qlen = split(inp.value).tok.trim().length;
+    items.forEach(([n, c], i) => {
+      const d = doc.createElement('div');
+      d.style.cssText = 'padding:9px 14px;cursor:pointer;display:flex;justify-content:space-between;gap:10px;';
+      const nm = doc.createElement('span');
+      const b = doc.createElement('b'); b.textContent = n.slice(0, qlen);
+      nm.appendChild(b); nm.appendChild(doc.createTextNode(n.slice(qlen)));
+      const cd = doc.createElement('span'); cd.textContent = c; cd.style.cssText = 'opacity:.55;font-size:14px;';
+      d.appendChild(nm); d.appendChild(cd);
+      d.addEventListener('mouseenter', () => { idx = i; paint(); });
+      d.addEventListener('mousedown', e => e.preventDefault());   // 입력칸 포커스 유지
+      d.addEventListener('click', () => pick(i));
+      box.appendChild(d);
+    });
+    box.style.display = 'block'; place(); paint();
+  };
+  const pick = i => {
+    const it = items[i]; if (!it || !inp) return;
+    const {head} = split(inp.value);
+    setVal.call(inp, (head ? head + ' ' : '') + it[0]);
+    inp.dispatchEvent(new Event('input', {bubbles: true}));
+    inp.focus(); hide();
+  };
+  const bind = () => {
+    const el = doc.querySelector('input[aria-label^="종목명"]');
+    if (!el || el.__acBound) return;
+    el.__acBound = true; inp = el;
+    el.setAttribute('autocomplete', 'off');
+    el.addEventListener('input', render);
+    el.addEventListener('compositionupdate', () => setTimeout(render, 0));
+    el.addEventListener('focus', () => { lastQ = null; render(); });
+    el.addEventListener('blur', () => setTimeout(hide, 200));
+    el.addEventListener('keydown', e => {
+      if (box.style.display === 'none' || !items.length) return;
+      if (e.key === 'ArrowDown') { idx = Math.min(idx + 1, items.length - 1); paint(); e.preventDefault(); }
+      else if (e.key === 'ArrowUp') { idx = Math.max(idx - 1, 0); paint(); e.preventDefault(); }
+      else if (e.key === 'Enter' && idx >= 0) { e.preventDefault(); e.stopPropagation(); pick(idx); }
+      else if (e.key === 'Escape') { hide(); }
+      else if (e.key === 'Enter') { hide(); }
+    }, true);
+  };
+  bind();
+  new MutationObserver(bind).observe(doc.body, {childList: true, subtree: true});
+  W.addEventListener('scroll', place, true);
+  W.addEventListener('resize', place);
+}
+try {
+  const P = window.parent;
+  P.__stockNames = NAMES;
+  if (!P.__stockAc) {
+    const s = P.document.createElement('script');
+    s.textContent = '(' + main.toString() + ')();';
+    P.document.head.appendChild(s);
+  }
+} catch (e) {}
+</script>""", height=0)
+
 if 눌림 and 입력.strip():
     st.session_state["검색"] = [x.strip() for x in 입력.split(",") if x.strip()]
 
