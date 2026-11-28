@@ -14,6 +14,7 @@ import json
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # 같은 폴더의 sell_check.py 사용
 import sell_check as sc
+import watchlist as wl
 
 st.set_page_config(page_title="매매 신호 판단기", page_icon="📊", layout="centered")
 
@@ -74,6 +75,88 @@ def _후보찾기(입력):
     if 정확:
         return 정확[:1]
     return [(c, n) for c, n in 목록 if 정리(입력) in 정리(n)]
+
+
+# ─────────────────────────────────────────────
+# 신호 알림 메일 (관심종목은 watchlist.py, 발송은 notify.py + GitHub Actions)
+# ─────────────────────────────────────────────
+def 알림_가능(사용자):
+    return "@" in str(사용자)
+
+
+def 알림설정(사용자, 새로=False):
+    """이 사람의 알림 설정 (불러오기 실패면 None)"""
+    ss = st.session_state
+    if 새로 or "알림_data" not in ss:
+        try:
+            ss["알림_data"], ss["알림_오류"] = wl.불러오기(), None
+        except Exception as ex:
+            ss["알림_data"], ss["알림_오류"] = None, str(ex)
+    d = ss["알림_data"]
+    return None if d is None else wl.내설정(d, 사용자)
+
+
+def 알림_바꾸기(사용자, 함수):
+    try:
+        st.session_state["알림_data"] = wl.바꾸기(사용자, 함수)
+        return True
+    except Exception as ex:
+        st.error(f"알림 설정을 저장하지 못했습니다 ({ex}). 잠시 뒤 다시 시도하세요.")
+        return False
+
+
+def 알림_버튼(코드, 이름):
+    """종목 결과 위에 [🔔 메일 받기 / 🔕 알림 끄기] 버튼"""
+    if not 알림_가능(사용자):
+        return
+    설정 = 알림설정(사용자)
+    if 설정 is None:
+        return
+    등록됨 = 코드 in 설정["종목"]
+    if st.button("🔕 이 종목 알림 끄기" if 등록됨 else "🔔 이 종목 신호가 뜨면 메일 받기", key=f"알림_{코드}"):
+        def 고치기(s):
+            if 등록됨:
+                s["종목"].pop(코드, None)
+            else:
+                s["종목"][코드] = 이름
+        if 알림_바꾸기(사용자, 고치기):
+            st.rerun()
+    if 등록됨:
+        st.caption(f"🔔 알림 등록됨 — 신호가 새로 뜨면 장 마감 후 **{사용자}** 로 메일을 보냅니다.")
+
+
+def 내_알림_종목():
+    if not 알림_가능(사용자):
+        return
+    설정 = 알림설정(사용자)
+    개수 = len(설정["종목"]) if 설정 else 0
+    with st.expander(f"🔔 내 알림 종목 ({개수}개)"):
+        if 설정 is None:
+            st.error(f"알림 목록을 불러오지 못했습니다 ({st.session_state.get('알림_오류')}).")
+            if st.button("다시 불러오기", key="알림_다시"):
+                알림설정(사용자, 새로=True)
+                st.rerun()
+            return
+        st.caption(f"평일 장 마감 후(오후 4시 40분쯤) **신호가 새로 뜬 종목만** {사용자} 로 메일을 보냅니다. "
+                   "종목은 위에서 검색한 뒤 '🔔 이 종목 신호가 뜨면 메일 받기'를 눌러 추가하세요.")
+        if not wl.사용가능():
+            st.caption("⚠️ 저장소 설정(gist_token)이 없어 이 PC에만 저장되고, 메일은 발송되지 않습니다.")
+        c1, c2 = st.columns(2)
+        매수 = c1.checkbox("🔵 매수 신호 받기", value=설정["매수"], key="알림_매수")
+        매도 = c2.checkbox("🔴 매도 신호 받기", value=설정["매도"], key="알림_매도")
+        if (매수, 매도) != (설정["매수"], 설정["매도"]):
+            def 고치기(s):
+                s["매수"], s["매도"] = 매수, 매도
+            if 알림_바꾸기(사용자, 고치기):
+                st.rerun()
+        if not 설정["종목"]:
+            st.write("아직 등록한 종목이 없습니다.")
+        for 코드, 이름 in sorted(설정["종목"].items(), key=lambda x: x[1]):
+            a, b = st.columns([4, 1])
+            a.markdown(f"**{이름}** <span style='color:#888'>({코드})</span>", unsafe_allow_html=True)
+            if b.button("빼기", key=f"빼기_{코드}"):
+                if 알림_바꾸기(사용자, lambda s, c=코드: s["종목"].pop(c, None)):
+                    st.rerun()
 
 
 # ─────────────────────────────────────────────
@@ -567,6 +650,7 @@ def 한종목(코드, 이름):
     현재 = df["Close"].iloc[-1]
     등락 = 현재 / df["Close"].iloc[-2] - 1
     st.caption(f"마지막 거래일 {df.index[-1]:%Y-%m-%d} · 종가 {현재:,.0f}원 ({등락 * 100:+.2f}%)")
+    알림_버튼(코드, 이름)
 
     if len(df) <= sc.바닥_기간 + 1:
         st.warning("상장된 지 얼마 안 되어 데이터가 부족합니다 (약 6개월 이상 필요).")
@@ -772,6 +856,8 @@ for 항목 in st.session_state.get("검색", []):
     else:
         코드, 이름 = 후보[0]
     한종목(코드, 이름)
+
+내_알림_종목()
 
 with st.expander("판단 기준 자세히 보기"):
     st.markdown(f"""

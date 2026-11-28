@@ -1,0 +1,31 @@
+name: 매매 신호 알림 메일
+
+on:
+  schedule:
+    - cron: "40 7 * * 1-5"      # 평일 한국시간 16:40 (GitHub 사정으로 수십 분 늦을 수 있음)
+  workflow_dispatch:             # Actions 화면에서 직접 실행
+    inputs:
+      test:
+        description: "테스트 메일 보내기 (신호가 없어도 등록된 모든 사람에게 발송)"
+        type: boolean
+        default: false
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 라이브러리 설치
+        run: pip install pandas finance-datareader requests
+      - name: 신호 검사 후 메일 발송
+        run: python notify.py
+        env:
+          GIST_TOKEN: ${{ secrets.GIST_TOKEN }}
+          GMAIL_USER: ${{ secrets.GMAIL_USER }}
+          GMAIL_APP_PASSWORD: ${{ secrets.GMAIL_APP_PASSWORD }}
+          APP_URL: https://samkeun.github.io/stocker/
+          TEST_MODE: ${{ inputs.test }}
