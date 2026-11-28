@@ -293,6 +293,11 @@ st.markdown(
     "<div style='font-size:clamp(20px, 7.5vw, 44px);font-weight:700;white-space:nowrap;"
     "line-height:1.25;margin:0 0 12px 0'>📊 매매 신호 판단기</div>",
     unsafe_allow_html=True)
+
+# 로그인 (허용된 이메일만) — 로그인 전에는 여기서 멈춤
+import auth
+사용자 = auth.로그인_필요()
+auth.로그아웃_버튼(사용자)
 st.markdown("> **매수 룰:** 주가가 한참 떨어진 바닥에서 거래량이 터지는데도 주가가 더 안 빠지면 매수  \n"
             "> **매도 룰:** 주가가 한참 오른 뒤 역대급 거래량이 터졌는데도 주가가 더 못 가고 제자리에서 멈추면 매도")
 

@@ -69,7 +69,10 @@
   if (!navigator.onLine) {
     보여주기("인터넷에 연결되어 있지 않습니다.<br>연결한 뒤 다시 열어 주세요.", false, false);
   } else {
-    frame.src = APP_URL + "/?embed=true";
+    // 기억해 둔 로그인이 있으면 함께 전달 (30일)
+    let 토큰 = null;
+    try { 토큰 = localStorage.getItem("maemae-token"); } catch (e) {}
+    frame.src = APP_URL + "/?embed=true" + (토큰 ? "&t=" + encodeURIComponent(토큰) : "");
     frame.addEventListener("load", () => setTimeout(() => splash.classList.add("hide"), 600));
     // 한동안 안 쓰면 Streamlit 앱이 잠들어 깨우는 데 시간이 걸림
     setTimeout(() => {
@@ -82,6 +85,17 @@
     }, 45000);
   }
   window.addEventListener("online", () => location.reload());
+
+  // 앱에서 보내는 로그인/로그아웃 알림 받기 (토큰은 서버에서 다시 검증하므로 여기선 저장만)
+  window.addEventListener("message", e => {
+    const d = e.data || {};
+    try {
+      if (d.type === "maemae-login" && typeof d.token === "string" && d.token.length < 500)
+        localStorage.setItem("maemae-token", d.token);
+      if (d.type === "maemae-logout")
+        localStorage.removeItem("maemae-token");
+    } catch (err) {}
+  });
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("sw.js");

@@ -1,6 +1,6 @@
 // 앱 껍데기(화면 틀·아이콘)만 저장해 두어 빠르게 열리게 함.
 // 주가 데이터는 매번 새로 받아오므로 저장하지 않음.
-const CACHE = "maemae-v1";
+const CACHE = "maemae-v2";
 const FILES = ["./", "index.html", "manifest.webmanifest",
                "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png"];
 
