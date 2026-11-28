@@ -159,6 +159,27 @@ def 내_알림_종목():
                 s["매수"], s["매도"] = 매수, 매도
             if 알림_바꾸기(사용자, 고치기):
                 st.rerun()
+        st.markdown("**📱 문자 알림** <span style='color:#888;font-size:13px'>"
+                    "(신호가 뜬 날만 · 건당 약 18~45원)</span>", unsafe_allow_html=True)
+        with st.form("문자설정"):
+            번호 = st.text_input("휴대폰 번호", value=설정["전화"], placeholder="010-1234-5678")
+            문자 = st.checkbox("메일과 함께 문자로도 받기", value=설정["문자"])
+            저장 = st.form_submit_button("문자 설정 저장")
+        if 저장:
+            정리 = wl.번호_정리(번호)
+            if 번호.strip() and not 정리:
+                st.error("휴대폰 번호를 확인해 주세요 (예: 010-1234-5678).")
+            elif 문자 and not 정리:
+                st.error("문자로 받으려면 휴대폰 번호를 넣어 주세요.")
+            else:
+                def 고치기(s):
+                    s["전화"], s["문자"] = 정리, bool(문자 and 정리)
+                if 알림_바꾸기(사용자, 고치기):
+                    st.rerun()
+        if 설정["문자"] and 설정["전화"]:
+            n = 설정["전화"]
+            st.caption(f"📱 {n[:3]}-****-{n[-4:]} 로 문자도 보냅니다.")
+        st.divider()
         if not 설정["종목"]:
             st.write("아직 등록한 종목이 없습니다.")
         for 코드, 이름 in sorted(설정["종목"].items(), key=lambda x: x[1]):
