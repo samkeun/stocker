@@ -39,6 +39,17 @@ def 주가(코드):
     return sc.주가_불러오기(코드)
 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def 긴주가(코드):
+    """그래프용 10년치 일봉 (3년·10년 그래프를 볼 때만 불러옴)"""
+    import FinanceDataReader as fdr
+    시작 = (pd.Timestamp.today() - pd.Timedelta(days=365 * 10 + 200)).strftime("%Y-%m-%d")
+    df = fdr.DataReader(코드, 시작)[["Open", "High", "Low", "Close", "Volume"]]
+    df = df[(df["Volume"] > 0) & (df["Close"] > 0)]
+    df.index = pd.to_datetime(df.index)
+    return df
+
+
 def 후보찾기(입력):
     """종목 후보와, 영문 자판으로 친 것을 한글로 바꿨다면 바꾼 글자를 함께 돌려줌"""
     결과 = _후보찾기(입력)
@@ -202,41 +213,123 @@ def 조건_카드(r):
                    f"종가 위치: **{위치}** ({r['종가위치'] * 100:.0f}%)\n\n둘 중 하나만 맞으면 충족")
 
 
-def 차트(이름, df, 신호날, 매수=False):
-    d = df.iloc[-120:]
+기간들 = {"1개월": 1, "3개월": 3, "6개월": 6, "1년": 12, "3년": 36, "10년": 120}   # 개월 수
+봉들 = ["일봉", "주봉", "월봉"]
+이평선 = [(5, "#2e7d32"), (20, "#f57c00"), (60, "#8e24aa"), (120, "#6d4c41")]   # 이동평균선(봉 개수, 색)
+
+
+def 고르기(라벨, 옵션, 기본, key):
+    """버튼 모양 선택 (옛 Streamlit 은 가로 라디오 버튼)"""
+    if hasattr(st, "segmented_control"):
+        v = st.segmented_control(라벨, 옵션, default=기본, key=key, label_visibility="collapsed")
+        return v or 기본
+    return st.radio(라벨, 옵션, index=옵션.index(기본), key=key, horizontal=True,
+                    label_visibility="collapsed")
+
+
+def 봉_만들기(df, 봉):
+    """일봉 → 주봉/월봉 (각 봉의 날짜는 그 주·그 달의 마지막 거래일)"""
+    if 봉 == "일봉":
+        return df
+    t = df.assign(_날짜=df.index)
+    규칙들 = ["W-FRI"] if 봉 == "주봉" else ["ME", "M"]   # 옛 pandas 는 "M"
+    for 규칙 in 규칙들:
+        try:
+            g = t.resample(규칙).agg({"Open": "first", "High": "max", "Low": "min",
+                                      "Close": "last", "Volume": "sum", "_날짜": "last"})
+            break
+        except ValueError:
+            continue
+    g = g.dropna(subset=["Close"])
+    return g.set_index("_날짜").rename_axis(None)
+
+
+def 차트(이름, df, 신호날, 매수=False, 코드=None):
+    키 = f"{코드 or 이름}_{'buy' if 매수 else 'sell'}"
+    기간 = 고르기("기간", list(기간들), "6개월", f"기간_{키}")
+    봉 = 고르기("봉", 봉들, "일봉", f"봉_{키}")
+
+    시작 = df.index[-1] - pd.DateOffset(months=기간들[기간])
+    원본 = df
+    if 시작 < df.index[0] and 코드:          # 판단용 데이터(약 1년 4개월)보다 길면 따로 불러옴
+        try:
+            원본 = 긴주가(코드)
+        except Exception as ex:
+            st.caption(f"⚠️ 긴 기간 주가를 불러오지 못해 있는 만큼만 보여줍니다 ({ex})")
+    봉데이터 = 봉_만들기(원본, 봉)
+    if 봉 == "일봉" and (봉데이터.index >= 시작).sum() > 1000:
+        봉 = "주봉"
+        봉데이터 = 봉_만들기(원본, 봉)
+        st.caption("기간이 길어 일봉 대신 주봉으로 보여줍니다.")
+    보임 = 봉데이터.index >= 시작
+    if not 보임.any():
+        보임[-1:] = True
+    d = 봉데이터[보임]
+    if len(원본) and 원본.index[0] > 시작 + pd.Timedelta(days=20):
+        st.caption(f"상장(또는 데이터 시작)이 {원본.index[0]:%Y-%m-%d} 이라 그 이후만 표시됩니다.")
+
+    # 기간 요약 (보통 주식 앱처럼 기간 수익률·최고·최저)
+    처음, 끝 = d["Open"].iloc[0], d["Close"].iloc[-1]
+    수익 = 끝 / 처음 - 1
+    색 = "#d32f2f" if 수익 > 0 else ("#1565c0" if 수익 < 0 else "#666")
+    st.markdown(
+        f"<div style='font-size:14px;color:#666;margin:2px 0 -6px 0'>{기간} 동안 "
+        f"<b style='color:{색}'>{수익 * 100:+.2f}%</b> · 최고 <b>{d['High'].max():,.0f}</b> · "
+        f"최저 <b>{d['Low'].min():,.0f}</b></div>", unsafe_allow_html=True)
+
+    x = [f"{t:%Y-%m-%d}" for t in d.index]         # 날짜를 글자로 → 휴일·주말 빈칸 없이 붙여 그림
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.72, 0.28],
                         vertical_spacing=0.04)
-    fig.add_trace(go.Candlestick(x=d.index, open=d["Open"], high=d["High"], low=d["Low"],
-                                 close=d["Close"], name="주가",
-                                 increasing_line_color="#d32f2f", decreasing_line_color="#1565c0"),
+    fig.add_trace(go.Candlestick(x=x, open=d["Open"], high=d["High"], low=d["Low"],
+                                 close=d["Close"], name="주가", showlegend=False,
+                                 increasing_line_color="#d32f2f", increasing_fillcolor="#d32f2f",
+                                 decreasing_line_color="#1565c0", decreasing_fillcolor="#1565c0"),
                   row=1, col=1)
-    fig.add_trace(go.Scatter(x=d.index, y=df["Close"].rolling(20).mean().iloc[-120:],
-                             name="20일 평균", line=dict(color="#888", width=1, dash="dash")),
-                  row=1, col=1)
-    vol색 = ["#bdbdbd"] * len(d)
+    단위 = {"일봉": "일", "주봉": "주", "월봉": "개월"}[봉]
+    for n, c in 이평선:
+        ma = 봉데이터["Close"].rolling(n).mean()[보임]
+        if ma.notna().any():
+            fig.add_trace(go.Scatter(x=x, y=ma, name=f"{n}{단위}", mode="lines",
+                                     line=dict(color=c, width=1.2), hoverinfo="skip"),
+                          row=1, col=1)
+
+    상승 = (d["Close"] >= d["Open"]).to_numpy()
+    vol색 = ["rgba(211,47,47,.35)" if u else "rgba(21,101,192,.35)" for u in 상승]
     강조 = "#1565c0" if 매수 else "#d32f2f"
     if 신호날:
         _, r = 신호날
-        if r["날짜"] in d.index:
-            vol색[d.index.get_loc(r["날짜"])] = 강조
-        fig.add_hline(y=r["저가"], line=dict(color=강조, width=1, dash="dot"),
-                      annotation_text=f"신호일 저가 {r['저가']:,.0f}", annotation_position="top left",
-                      row=1, col=1)
-        fig.add_trace(go.Scatter(x=[r["날짜"]], y=[r["저가"] * 0.97 if 매수 else r["고가"] * 1.02],
-                                 mode="markers+text",
-                                 marker=dict(symbol="triangle-up" if 매수 else "triangle-down",
-                                             size=14, color=강조),
-                                 text=["매수 신호" if 매수 else "매도 신호"],
-                                 textposition="bottom center" if 매수 else "top center", name="신호"),
-                      row=1, col=1)
-    fig.add_trace(go.Bar(x=d.index, y=d["Volume"], marker_color=vol색, name="거래량"),
+        위치 = d.index.searchsorted(r["날짜"])      # 신호일이 들어 있는 봉
+        if 위치 < len(d) and r["날짜"] >= d.index[0]:
+            vol색[위치] = 강조
+            fig.add_trace(go.Scatter(x=[x[위치]], y=[r["저가"] * 0.97 if 매수 else r["고가"] * 1.02],
+                                     mode="markers+text", showlegend=False,
+                                     marker=dict(symbol="triangle-up" if 매수 else "triangle-down",
+                                                 size=14, color=강조),
+                                     text=["매수 신호" if 매수 else "매도 신호"],
+                                     textposition="bottom center" if 매수 else "top center", name="신호"),
+                          row=1, col=1)
+        if d["Low"].min() * 0.8 <= r["저가"] <= d["High"].max() * 1.2:
+            fig.add_hline(y=r["저가"], line=dict(color=강조, width=1, dash="dot"),
+                          annotation_text=f"신호일 저가 {r['저가']:,.0f}",
+                          annotation_position="top left", row=1, col=1)
+    fig.add_trace(go.Bar(x=x, y=d["Volume"], marker_color=vol색, name="거래량", showlegend=False),
                   row=2, col=1)
-    fig.update_layout(height=480, margin=dict(l=10, r=10, t=30, b=10),
-                      xaxis_rangeslider_visible=False, showlegend=False,
-                      title=f"{이름} 최근 6개월")
-    fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
-    꽉차게(st.plotly_chart, fig, key=f"chart_{이름}_{'buy' if 매수 else 'sell'}")
-    크게보기_버튼(fig, f"{이름} 최근 6개월 · {'매수' if 매수 else '매도'} 판단")
+
+    # 아래 날짜 눈금: 6개 정도만, 기간에 맞는 모양으로
+    짧음 = 봉 == "일봉" and 기간들[기간] <= 12
+    n = len(d)
+    위치들 = sorted({round(i * (n - 1) / 5) for i in range(6)}) if n > 1 else [0]
+    fig.update_xaxes(type="category", tickmode="array", tickvals=[x[i] for i in 위치들],
+                     ticktext=[f"{d.index[i]:%m/%d}" if 짧음 else f"{d.index[i]:%y.%m}" for i in 위치들],
+                     tickangle=0)
+    fig.update_layout(height=480, margin=dict(l=10, r=10, t=60, b=10),
+                      xaxis_rangeslider_visible=False, showlegend=True,
+                      legend=dict(orientation="h", x=0, y=1.0, yanchor="bottom", font=dict(size=11),
+                                  bgcolor="rgba(0,0,0,0)"),
+                      title=dict(text=f"{이름} · {기간} {봉}", y=0.98, yanchor="top"),
+                      bargap=0.15)
+    꽉차게(st.plotly_chart, fig, key=f"chart_{키}_{기간}_{봉}")
+    크게보기_버튼(fig, f"{이름} · {기간} {봉} · {'매수' if 매수 else '매도'} 판단")
 
 
 # ─────────────────────────────────────────────
@@ -487,7 +580,7 @@ def 한종목(코드, 이름):
         st.write("")
         조건_카드_매수(결과["기준일"])
         이후_표(결과)
-        차트(이름, df, 신호날, 매수=True)
+        차트(이름, df, 신호날, 매수=True, 코드=코드)
     with 매도탭:
         st.caption("룰: 주가가 한참 오른 뒤 역대급 거래량이 터졌는데도 주가가 더 못 가고 제자리에서 멈추면 매도")
         오늘, 신호날 = sc.판단(df)
@@ -496,7 +589,7 @@ def 한종목(코드, 이름):
         st.write("")
         조건_카드(결과["기준일"])
         이후_표(결과)
-        차트(이름, df, 신호날)
+        차트(이름, df, 신호날, 코드=코드)
     st.divider()
 
 
