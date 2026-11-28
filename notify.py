@@ -7,10 +7,6 @@
   GIST_TOKEN          관심종목 저장소(Gist) 토큰 — Streamlit 의 gist_token 과 같은 값
   GMAIL_USER          보내는 Gmail 주소
   GMAIL_APP_PASSWORD  그 Gmail 의 '앱 비밀번호' 16자리
-문자(유료, 솔라피) — 세 개 모두 있어야 문자 발송:
-  SOLAPI_API_KEY      솔라피 API Key
-  SOLAPI_API_SECRET   솔라피 API Secret
-  SOLAPI_FROM         솔라피에 등록한 발신번호 (예: 01012345678)
 선택:
   APP_URL             메일에 넣을 앱 주소
   TEST_MODE=true      신호가 없어도 등록된 모든 사람에게 테스트 메일 발송
@@ -37,55 +33,6 @@ APP_URL = os.environ.get("APP_URL", "https://samkeun.github.io/stocker/")
 TEST = os.environ.get("TEST_MODE", "").lower() == "true"
 FORCE = os.environ.get("FORCE", "").lower() == "true"
 원 = sc.원
-
-
-def 가리기_번호(번호):
-    return 번호[:3] + "-****-" + 번호[-4:]
-
-
-def 바이트(글):
-    return len(글.encode("euc-kr", errors="replace"))
-
-
-def 짧게(제목):
-    """문자용 짧은 이름"""
-    if 제목.startswith("매수 신호 · 주의"):
-        return "매수(주의)"
-    if 제목.startswith("매수"):
-        return "매수신호"
-    if 제목.startswith("매도 신호 확인"):
-        return "매도확인" + ("(강)" if "강한" in 제목 else "")
-    return "매도신호"
-
-
-def 문자_내용(알림들):
-    """단문(한글 45자, 18원) 안에 들어가게 짧게. 길면 자동으로 장문(45원)"""
-    if not 알림들:
-        return "[매매신호] 알림 테스트입니다. 문자 알림이 정상 도착합니다."
-    글 = "[매매신호] " + ", ".join(f"{a[0]} {짧게(a[3])}" for a in 알림들)
-    if 바이트(글 + " 메일참고") <= 90:
-        글 += " 메일참고"
-    return 글
-
-
-def 문자_보내기(보낼문자):
-    키 = os.environ.get("SOLAPI_API_KEY", "").strip()
-    비밀 = os.environ.get("SOLAPI_API_SECRET", "").strip()
-    발신 = os.environ.get("SOLAPI_FROM", "").replace("-", "").strip()
-    if not 보낼문자:
-        return
-    if not (키 and 비밀 and 발신):
-        print(f"문자 {len(보낼문자)}건 대기 — 솔라피 설정(SOLAPI_API_KEY/SECRET/FROM)이 없어 보내지 않음")
-        return
-    from solapi import SolapiMessageService
-    from solapi.model import RequestMessage
-    서비스 = SolapiMessageService(api_key=키, api_secret=비밀)
-    for 번호, 글 in 보낼문자:
-        try:
-            서비스.send(RequestMessage(from_=발신, to=번호, text=글))
-            print(f"문자 발송: {가리기_번호(번호)} ({'단문' if 바이트(글) <= 90 else '장문'})")
-        except Exception as ex:
-            print(f"문자 발송 실패: {가리기_번호(번호)} ({str(ex)[:200]})")
 
 
 def 가리기(email):
@@ -210,7 +157,7 @@ def main():
             print(f"  {코드}: " + ", ".join(t for _, t, _ in 신호들[코드]))
     print(f"검사 {len(신호들)}종목, 실패 {주가실패}종목")
 
-    보낼것, 보낼문자 = [], []
+    보낼것 = []
     for email, s in 사람들.items():
         알림들 = [(이름, 코드, 종류, 제목, 설명, None)
                 for 코드, 이름 in s["종목"].items()
@@ -223,13 +170,10 @@ def main():
             else:
                 메일제목 = "[매매신호] 알림 테스트"
             보낼것.append((email, 메일제목, 메일_본문(알림들, len(s["종목"]), TEST)))
-            if s.get("문자") and wl.번호_정리(s.get("전화", "")):
-                보낼문자.append((wl.번호_정리(s["전화"]), 문자_내용(알림들)))
 
     if not 보낼것:
         print("오늘 보낼 알림 없음")
         return
-    문자_보내기(보낼문자)
     with smtplib.SMTP_SSL("smtp.gmail.com", 465, context=ssl.create_default_context()) as 서버:
         서버.login(사용자, 비번)
         for email, 제목, 본문 in 보낼것:

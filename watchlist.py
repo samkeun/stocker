@@ -12,8 +12,7 @@ Streamlit 앱은 재시작하면 파일이 사라지므로, 관심종목은 내 
   - 토큰이 없으면(내 PC) 같은 폴더의 watchlist.json 파일에 저장
 
 저장 모양:
-  { "user@gmail.com": { "종목": {"005930": "삼성전자"}, "매수": true, "매도": true,
-                        "문자": false, "전화": "01012345678" } }
+  { "user@gmail.com": { "종목": {"005930": "삼성전자"}, "매수": true, "매도": true } }
 """
 import json
 import os
@@ -109,18 +108,13 @@ def 저장(data):
 # 한 사람 단위로 다루기
 # ─────────────────────────────────────────────
 def _기본():
-    return {"종목": {}, "매수": True, "매도": True, "문자": False, "전화": ""}
-
-
-def 번호_정리(번호):
-    """휴대폰 번호를 01012345678 모양으로. 올바르지 않으면 빈 글자"""
-    import re
-    n = re.sub(r"[^0-9]", "", str(번호 or ""))
-    return n if re.fullmatch(r"01[016789][0-9]{7,8}", n) else ""
+    return {"종목": {}, "매수": True, "매도": True}
 
 
 def 내설정(data, email):
-    return {**_기본(), **(data.get(email) or {})}
+    기본 = _기본()
+    저장값 = data.get(email) or {}
+    return {k: 저장값.get(k, v) for k, v in 기본.items()}   # 예전에 쓰던 다른 항목은 버림
 
 
 def 바꾸기(email, 함수):
@@ -128,7 +122,7 @@ def 바꾸기(email, 함수):
     data = 불러오기()
     설정 = 내설정(data, email)
     함수(설정)
-    if 설정["종목"] or 설정["전화"] or not (설정["매수"] and 설정["매도"]):
+    if 설정["종목"] or not (설정["매수"] and 설정["매도"]):
         data[email] = 설정
     else:
         data.pop(email, None)
