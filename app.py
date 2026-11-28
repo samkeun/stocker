@@ -8,6 +8,8 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+import streamlit.components.v1 as components
+import json
 
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # 같은 폴더의 sell_check.py 사용
@@ -234,6 +236,213 @@ def 차트(이름, df, 신호날, 매수=False):
                       title=f"{이름} 최근 6개월")
     fig.update_xaxes(rangebreaks=[dict(bounds=["sat", "mon"])])
     꽉차게(st.plotly_chart, fig, key=f"chart_{이름}_{'buy' if 매수 else 'sell'}")
+    크게보기_버튼(fig, f"{이름} 최근 6개월 · {'매수' if 매수 else '매도'} 판단")
+
+
+# ─────────────────────────────────────────────
+# 그래프 크게 보기 (화면 가운데 모달창)
+#  - 폰을 가로로 돌리면 가로 화면에 맞춰 다시 그림
+#  - 화면 회전 잠금일 때는 [⟳ 가로로] 버튼으로 90° 돌려서 표시
+#  - 두 손가락 벌리기/오므리기 = 확대/축소, 한 손가락 끌기 = 이동,
+#    두 번 톡톡 = 확대/원래대로, PC는 마우스 휠로 확대
+# ─────────────────────────────────────────────
+_모달_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0;background:transparent;}
+button{width:100%;height:44px;font-size:16px;font-weight:600;border-radius:8px;cursor:pointer;
+  border:1px solid rgba(128,128,128,.45);background:#fff;color:#333;
+  font-family:"Source Sans Pro",-apple-system,"Malgun Gothic",sans-serif;}
+button:active{background:#f0f0f0;}
+</style></head><body>
+<button id="b">🔍 그래프 크게 보기 (확대·회전)</button>
+<script>
+const FIG = __FIG__;
+const TITLE = __TITLE__;
+function modalMain() {
+  const W = window, doc = document;
+  if (W.__openChartModal) return;
+  const PLOTLY_URL = __PLOTLY_URL__;
+  let plotlyP = null;
+  const loadPlotly = () => plotlyP || (plotlyP = new Promise((res, rej) => {
+    if (W.Plotly) return res(W.Plotly);
+    const s = doc.createElement('script');
+    s.src = PLOTLY_URL; s.onload = () => res(W.Plotly);
+    s.onerror = () => { plotlyP = null; rej(new Error('그래프 도구를 불러오지 못했습니다')); };
+    doc.head.appendChild(s);
+  }));
+  const el = (tag, css, text) => { const e = doc.createElement(tag); if (css) e.style.cssText = css; if (text) e.textContent = text; return e; };
+  const btnCss = 'border:1px solid #ccc;background:#fff;color:#333;border-radius:8px;padding:6px 12px;'
+    + 'font-size:15px;font-weight:600;cursor:pointer;white-space:nowrap;';
+
+  W.__openChartModal = (figJson, title) => {
+    const fig = JSON.parse(figJson);
+    const ov = el('div', 'position:fixed;inset:0;z-index:1000000;background:rgba(0,0,0,.65);'
+      + 'display:flex;align-items:center;justify-content:center;touch-action:none;');
+    const box = el('div', 'background:#fff;color:#222;border-radius:12px;width:96vw;height:92vh;height:92dvh;'
+      + 'display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.4);');
+    const head = el('div', 'display:flex;align-items:center;gap:6px;padding:8px 10px;border-bottom:1px solid #eee;flex:0 0 auto;');
+    const ttl = el('div', 'flex:1;min-width:0;font-weight:700;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', title);
+    const bRot = el('button', btnCss, '⟳ 가로로');
+    const bReset = el('button', btnCss, '원래 크기');
+    const bClose = el('button', btnCss + 'font-size:18px;padding:4px 12px;', '✕');
+    bClose.setAttribute('aria-label', '닫기');
+    head.append(ttl, bRot, bReset, bClose);
+    const stage = el('div', 'flex:1;position:relative;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;');
+    const rot = el('div', 'position:absolute;left:50%;top:50%;transform-origin:50% 50%;');
+    const zoom = el('div', 'position:absolute;left:0;top:0;transform-origin:0 0;');
+    const plot = el('div', '');
+    const hint = el('div', 'position:absolute;left:50%;bottom:10px;transform:translateX(-50%);background:rgba(0,0,0,.6);'
+      + 'color:#fff;font-size:13px;padding:5px 12px;border-radius:14px;pointer-events:none;white-space:nowrap;transition:opacity .6s;',
+      '두 손가락으로 확대·축소, 끌어서 이동');
+    const msg = el('div', 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#888;font-size:15px;', '그래프 불러오는 중...');
+    zoom.append(plot); rot.append(zoom); stage.append(rot, msg, hint); box.append(head, stage); ov.append(box);
+    doc.body.append(ov);
+    setTimeout(() => { hint.style.opacity = '0'; }, 2500);
+
+    let rotated = false, rw = 0, rh = 0, s = 1, tx = 0, ty = 0, ready = false;
+    const apply = () => { zoom.style.transform = `translate(${tx}px,${ty}px) scale(${s})`; };
+    const clamp = () => {
+      s = Math.min(Math.max(s, 1), 8);
+      tx = Math.min(0, Math.max(rw - rw * s, tx));
+      ty = Math.min(0, Math.max(rh - rh * s, ty));
+    };
+    const resetZoom = () => { s = 1; tx = 0; ty = 0; apply(); };
+    const layout = () => {
+      const r = stage.getBoundingClientRect();
+      if (W.innerWidth > W.innerHeight) rotated = false;   // 이미 가로 화면이면 돌릴 필요 없음
+      bRot.textContent = rotated ? '⟲ 세로로' : '⟳ 가로로';
+      bRot.style.display = W.innerWidth > W.innerHeight ? 'none' : '';
+      rw = Math.round(rotated ? r.height : r.width);
+      rh = Math.round(rotated ? r.width : r.height);
+      rot.style.width = rw + 'px'; rot.style.height = rh + 'px';
+      rot.style.transform = `translate(-50%,-50%) rotate(${rotated ? 90 : 0}deg)`;
+      zoom.style.width = rw + 'px'; zoom.style.height = rh + 'px';
+      plot.style.width = rw + 'px'; plot.style.height = rh + 'px';
+      resetZoom();
+      if (ready) W.Plotly.relayout(plot, {width: rw, height: rh});
+    };
+    layout();
+
+    loadPlotly().then(P => {
+      const lay = Object.assign({}, fig.layout || {}, {width: rw, height: rh, autosize: false});
+      return P.newPlot(plot, fig.data, lay, {staticPlot: true, displayModeBar: false, responsive: false});
+    }).then(() => { ready = true; msg.remove(); layout(); })
+      .catch(e => { msg.textContent = (e && e.message) || '그래프를 그리지 못했습니다'; });
+
+    // 화면 좌표 → 회전된 그래프 안의 좌표
+    const toLocal = (x, y) => {
+      const r = stage.getBoundingClientRect();
+      const sx = x - (r.left + r.width / 2), sy = y - (r.top + r.height / 2);
+      const [lx, ly] = rotated ? [sy, -sx] : [sx, sy];
+      return {x: lx + rw / 2, y: ly + rh / 2};
+    };
+    const zoomAt = (p, ns) => {           // p 지점을 고정한 채 배율 변경
+      const cx = (p.x - tx) / s, cy = (p.y - ty) / s;
+      s = Math.min(Math.max(ns, 1), 8); tx = p.x - s * cx; ty = p.y - s * cy; clamp(); apply();
+    };
+
+    const pts = new Map();
+    let g = null, lastTap = 0, lastTapPos = null, moved = false;
+    const startGesture = () => {
+      const arr = [...pts.values()].map(p => toLocal(p.x, p.y));
+      if (arr.length >= 2) {
+        const m = {x: (arr[0].x + arr[1].x) / 2, y: (arr[0].y + arr[1].y) / 2};
+        g = {type: 'pinch', s0: s, tx0: tx, ty0: ty, m0: m,
+             d0: Math.hypot(arr[0].x - arr[1].x, arr[0].y - arr[1].y) || 1};
+      } else if (arr.length === 1) {
+        g = {type: 'pan', tx0: tx, ty0: ty, p0: arr[0]};
+      } else g = null;
+    };
+    stage.addEventListener('pointerdown', e => {
+      stage.setPointerCapture && stage.setPointerCapture(e.pointerId);
+      pts.set(e.pointerId, {x: e.clientX, y: e.clientY});
+      if (pts.size === 1) moved = false;
+      startGesture(); e.preventDefault();
+    });
+    stage.addEventListener('pointermove', e => {
+      if (!pts.has(e.pointerId) || !g) return;
+      pts.set(e.pointerId, {x: e.clientX, y: e.clientY});
+      const arr = [...pts.values()].map(p => toLocal(p.x, p.y));
+      if (g.type === 'pinch' && arr.length >= 2) {
+        const m = {x: (arr[0].x + arr[1].x) / 2, y: (arr[0].y + arr[1].y) / 2};
+        const d = Math.hypot(arr[0].x - arr[1].x, arr[0].y - arr[1].y);
+        const ns = Math.min(Math.max(g.s0 * d / g.d0, 1), 8);
+        const cx = (g.m0.x - g.tx0) / g.s0, cy = (g.m0.y - g.ty0) / g.s0;
+        s = ns; tx = m.x - s * cx; ty = m.y - s * cy; moved = true;
+      } else if (g.type === 'pan' && arr.length === 1) {
+        const dx = arr[0].x - g.p0.x, dy = arr[0].y - g.p0.y;
+        if (Math.abs(dx) + Math.abs(dy) > 6) moved = true;
+        tx = g.tx0 + dx; ty = g.ty0 + dy;
+      }
+      clamp(); apply(); e.preventDefault();
+    });
+    const up = e => {
+      if (!pts.has(e.pointerId)) return;
+      const last = pts.get(e.pointerId);
+      pts.delete(e.pointerId);
+      if (pts.size === 0 && !moved && e.type === 'pointerup') {   // 두 번 톡톡 → 확대 / 원래대로
+        const now = Date.now();
+        if (now - lastTap < 320 && lastTapPos && Math.hypot(last.x - lastTapPos.x, last.y - lastTapPos.y) < 30) {
+          if (s > 1.05) resetZoom(); else zoomAt(toLocal(last.x, last.y), 2.5);
+          lastTap = 0;
+        } else { lastTap = now; lastTapPos = last; }
+      }
+      startGesture();
+    };
+    stage.addEventListener('pointerup', up);
+    stage.addEventListener('pointercancel', up);
+    stage.addEventListener('wheel', e => {
+      e.preventDefault();
+      zoomAt(toLocal(e.clientX, e.clientY), s * Math.exp(-e.deltaY * 0.0015));
+    }, {passive: false});
+    // iOS 사파리의 화면 전체 확대(제스처) 막기 — 그래프만 확대되게
+    const stopGesture = e => e.preventDefault();
+    ['gesturestart', 'gesturechange', 'gestureend'].forEach(t => ov.addEventListener(t, stopGesture));
+
+    const onResize = () => setTimeout(layout, 120);
+    W.addEventListener('resize', onResize);
+    W.addEventListener('orientationchange', onResize);
+    const onKey = e => { if (e.key === 'Escape') close(); };
+    doc.addEventListener('keydown', onKey);
+    const close = () => {
+      W.removeEventListener('resize', onResize);
+      W.removeEventListener('orientationchange', onResize);
+      doc.removeEventListener('keydown', onKey);
+      try { if (ready) W.Plotly.purge(plot); } catch (e) {}
+      ov.remove();
+    };
+    bClose.addEventListener('click', close);
+    bReset.addEventListener('click', resetZoom);
+    bRot.addEventListener('click', () => { rotated = !rotated; layout(); });
+    ov.addEventListener('click', e => { if (e.target === ov) close(); });
+  };
+}
+document.getElementById('b').addEventListener('click', () => {
+  try {
+    const P = window.parent;
+    if (!P.__openChartModal) {
+      const sc = P.document.createElement('script');
+      sc.textContent = '(' + modalMain.toString() + ')();';
+      P.document.head.appendChild(sc);
+    }
+    P.__openChartModal(JSON.stringify(FIG), TITLE);
+  } catch (e) { document.getElementById('b').textContent = '크게 보기를 열 수 없습니다'; }
+});
+</script></body></html>"""
+
+
+try:   # 설치된 plotly 와 같은 버전의 그래프 도구(plotly.js)를 모달창에서 사용
+    from plotly.offline import get_plotlyjs_version as _pjv
+    _PLOTLY_URL = f"https://cdn.plot.ly/plotly-{_pjv()}.min.js"
+except Exception:
+    _PLOTLY_URL = "https://cdn.plot.ly/plotly-2.35.2.min.js"
+
+
+def 크게보기_버튼(fig, 제목):
+    """그래프 아래에 [크게 보기] 버튼 — 누르면 화면 가운데 모달창으로 크게 표시"""
+    그림 = fig.to_json().replace("</", "<\\/")
+    components.html(_모달_HTML.replace("__FIG__", 그림).replace("__PLOTLY_URL__", json.dumps(_PLOTLY_URL))
+                    .replace("__TITLE__", json.dumps(제목, ensure_ascii=False).replace("</", "<\\/")),
+                    height=50)
 
 
 def 이후_표(결과):
