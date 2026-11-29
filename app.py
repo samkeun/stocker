@@ -628,7 +628,7 @@ def 차트(이름, df, 신호날, 매수=False, 코드=None):
                                   bgcolor="rgba(0,0,0,0)"),
                       title=dict(text=f"{이름} · {기간} {봉}", y=0.98, yanchor="top"),
                       bargap=0.15)
-    꽉차게(st.plotly_chart, fig, key=f"chart_{키}_{기간}_{봉}")
+    그래프(fig)
     크게보기_버튼(fig, f"{이름} · {기간} {봉} · {'매수' if 매수 else '매도'} 판단")
 
 
@@ -838,6 +838,191 @@ def 크게보기_버튼(fig, 제목):
                     height=50)
 
 
+# ─────────────────────────────────────────────
+# 손가락 제스처 (주가 그래프·거래량 그래프 공통)
+#  - 두 손가락 벌리기/오므리기 = 확대·축소 (날짜 방향)
+#  - 한 손가락 옆으로 끌기 = 좌우 이동, 위아래로 끌기 = 평소처럼 화면 스크롤
+#  - 짧게 누름 = 그날 수치, 두 번 톡톡 = 원래대로
+#  - PC: 마우스 휠 = 확대·축소, 끌기 = 이동, 더블클릭 = 원래대로
+#  브라우저가 손가락 움직임을 '스크롤'로 가져가 제스처가 끊기지 않도록
+#  pointer 대신 touch 이벤트로 받고, 확대·옆 이동일 때만 스크롤을 막습니다.
+# ─────────────────────────────────────────────
+_손가락_JS = r"""
+function 손가락(el, cb) {
+  let m = null, x0 = 0, y0 = 0, px0 = 0, d0 = 1, last = 0;
+  const rx = x => x - el.getBoundingClientRect().left;
+  const stop = e => { e.preventDefault(); e.stopPropagation(); };
+  el.addEventListener('touchstart', e => {
+    const t = e.touches;
+    if (t.length >= 2) {
+      const a = rx(t[0].clientX), b = rx(t[1].clientX);
+      d0 = Math.max(Math.abs(a - b), 8); px0 = (a + b) / 2; m = 'pinch'; cb.start(); stop(e);
+    } else if (t.length === 1) { m = 'wait'; x0 = t[0].clientX; y0 = t[0].clientY; }
+  }, {passive: false, capture: true});
+  el.addEventListener('touchmove', e => {
+    const t = e.touches;
+    if (m === 'pinch') {
+      if (t.length >= 2) {
+        const a = rx(t[0].clientX), b = rx(t[1].clientX);
+        cb.pinch(px0, d0 / Math.max(Math.abs(a - b), 8), (a + b) / 2);
+      }
+      stop(e); return;
+    }
+    if (m === 'done') { stop(e); return; }
+    if (t.length !== 1) return;
+    const dx = t[0].clientX - x0, dy = t[0].clientY - y0;
+    if (m === 'wait') {
+      if (Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) { m = 'pan'; x0 = t[0].clientX; cb.start(); }
+      else if (Math.abs(dy) > 8) m = 'scroll';
+    }
+    if (m === 'pan') { cb.pan(t[0].clientX - x0); stop(e); }
+  }, {passive: false, capture: true});
+  el.addEventListener('touchend', e => {
+    if (e.touches.length === 0) {
+      if (m === 'wait') {
+        const now = Date.now();
+        if (now - last < 320) { last = 0; cb.dbl(); stop(e); }
+        else { last = now; if (cb.tap) cb.tap(rx(e.changedTouches[0].clientX)); }
+      } else if (m === 'pan' || m === 'pinch' || m === 'done') stop(e);
+      m = null;
+    } else if (m === 'pinch') m = 'done';      // 두 손가락 중 하나만 뗀 경우: 남은 손가락은 무시
+  }, {passive: false, capture: true});
+  el.addEventListener('touchcancel', () => { m = null; }, {capture: true});
+  // PC 마우스
+  let md = null;
+  el.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    md = {x: e.clientX, moved: false}; cb.start();
+  });
+  window.addEventListener('pointermove', e => {
+    if (!md || e.pointerType !== 'mouse') return;
+    const dx = e.clientX - md.x;
+    if (Math.abs(dx) > 4) md.moved = true;
+    if (md.moved) cb.pan(dx);
+  });
+  window.addEventListener('pointerup', e => {
+    if (!md || e.pointerType !== 'mouse') return;
+    const was = md; md = null;
+    if (!was.moved && cb.tap) cb.tap(rx(e.clientX));
+  });
+  el.addEventListener('dblclick', e => { cb.dbl(); e.preventDefault(); });
+  el.addEventListener('wheel', e => {
+    e.preventDefault(); cb.wheel(rx(e.clientX), e.deltaY > 0 ? 1.2 : 1 / 1.2);
+  }, {passive: false});
+  ['gesturestart', 'gesturechange', 'gestureend'].forEach(t =>
+    document.addEventListener(t, e => e.preventDefault()));   // iOS: 화면 전체 확대 막기
+}
+"""
+
+_그래프_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0;background:transparent;overflow:hidden;
+  font-family:"Source Sans Pro",-apple-system,"Malgun Gothic",sans-serif;}
+#g{width:100%;height:__H__px;touch-action:pan-y;user-select:none;-webkit-user-select:none;}
+#hint{position:absolute;left:50%;bottom:34px;transform:translateX(-50%);background:rgba(0,0,0,.55);
+  color:#fff;font-size:12px;padding:4px 10px;border-radius:12px;pointer-events:none;white-space:nowrap;
+  transition:opacity .8s;}
+#msg{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#888;font-size:14px;}
+</style></head><body>
+<div id="g"></div>
+<div id="msg">그래프 불러오는 중...</div>
+<div id="hint">두 손가락으로 확대·축소 · 옆으로 끌어 이동 · 두 번 톡톡 = 원래대로</div>
+<script>__GESTURE__</script>
+<script src="__PLOTLY_URL__"></script>
+<script>
+const FIG = __FIG__, Y = __Y__;
+const gd = document.getElementById('g'), N = Y.x.length, MIN = Math.min(10, N);
+let a = -0.5, b = N - 0.5, a0 = a, b0 = b, ready = false, raf = 0;
+const clamp = () => {
+  let s = Math.min(Math.max(b - a, MIN), N);
+  a = Math.min(Math.max(a, -0.5), N - 0.5 - s); b = a + s;
+};
+const 범위 = () => {
+  const i0 = Math.max(0, Math.ceil(a)), i1 = Math.min(N - 1, Math.floor(b));
+  let lo = Infinity, hi = -Infinity, vm = 0;
+  for (let i = i0; i <= i1; i++) {
+    if (Y.lo[i] < lo) lo = Y.lo[i]; if (Y.hi[i] > hi) hi = Y.hi[i];
+    if (Y.v.length && Y.v[i] > vm) vm = Y.v[i];
+  }
+  const pad = (hi - lo) * 0.16 || hi * 0.04;      // 위아래 신호 표시가 잘리지 않을 만큼 여백
+  return {y: [lo - pad, hi + pad * 1.6], v: [0, vm * 1.12 || 1], i0, i1};
+};
+const 눈금 = (i0, i1) => {
+  const n = i1 - i0, k = Math.min(5, n), vals = [], txt = [];
+  const 길다 = (Date.parse(Y.x[i1]) - Date.parse(Y.x[i0])) / 864e5 > 330;
+  for (let j = 0; j <= k; j++) {
+    const i = Math.round(i0 + (n * j) / (k || 1));
+    if (vals.includes(Y.x[i])) continue;
+    vals.push(Y.x[i]);
+    const s = Y.x[i];
+    txt.push(길다 ? s.slice(2, 7).replace('-', '.') : s.slice(5, 10).replace('-', '/'));
+  }
+  return {vals, txt};
+};
+const 적용 = () => {
+  if (!ready || raf) return;
+  raf = requestAnimationFrame(() => {
+    raf = 0;
+    const r = 범위(), t = 눈금(r.i0, r.i1);
+    const u = {'xaxis.range': [a, b], 'yaxis.range': r.y, 'xaxis.autorange': false, 'yaxis.autorange': false,
+               'xaxis.tickvals': t.vals, 'xaxis.ticktext': t.txt};
+    if (FIG.layout.xaxis2) Object.assign(u, {'xaxis2.range': [a, b], 'xaxis2.autorange': false,
+               'xaxis2.tickvals': t.vals, 'xaxis2.ticktext': t.txt});
+    if (FIG.layout.yaxis2 && Y.v.length) Object.assign(u, {'yaxis2.range': r.v, 'yaxis2.autorange': false});
+    Plotly.relayout(gd, u);
+  });
+};
+// 화면 x(px) → 그래프 안 위치(봉 번호)
+const 위치 = px => {
+  const xa = gd._fullLayout.xaxis, f = Math.min(1, Math.max(0, (px - xa._offset) / xa._length));
+  return {f, len: xa._length};
+};
+try {
+  const lay = Object.assign({}, FIG.layout, {autosize: true, dragmode: false});
+  delete lay.width;
+  Plotly.newPlot(gd, FIG.data, lay, {displayModeBar: false, scrollZoom: false, doubleClick: false,
+                                     responsive: true, showTips: false}).then(() => {
+    ready = true; document.getElementById('msg').remove(); 적용();
+    setTimeout(() => { document.getElementById('hint').style.opacity = '0'; }, 3000);
+  });
+} catch (e) { document.getElementById('msg').textContent = '그래프를 그리지 못했습니다'; }
+손가락(gd, {
+  start: () => { a0 = a; b0 = b; },
+  pinch: (px0, k, px) => {
+    const p0 = 위치(px0), p = 위치(px), s0 = b0 - a0;
+    const s = Math.min(Math.max(s0 * k, MIN), N), anchor = a0 + p0.f * s0;
+    a = anchor - p.f * s; b = a + s; clamp(); 적용();
+  },
+  pan: dx => { const s = b0 - a0; a = a0 - dx / 위치(0).len * s; b = a + s; clamp(); 적용(); },
+  dbl: () => { a = -0.5; b = N - 0.5; 적용(); },
+  wheel: (px, k) => {
+    const p = 위치(px), s0 = b - a, s = Math.min(Math.max(s0 * k, MIN), N), anchor = a + p.f * s0;
+    a = anchor - p.f * s; b = a + s; clamp(); 적용();
+  },
+});
+</script></body></html>"""
+
+
+def 그래프(fig):
+    """주가 그래프 표시 — 손가락 확대·축소가 되도록 직접 그림 (봉 그래프가 없으면 기본 방식)"""
+    봉 = next((t for t in fig.data if t.type == "candlestick"), None)
+    if 봉 is None:
+        꽉차게(st.plotly_chart, fig)
+        return
+    막대 = next((t for t in fig.data if t.type == "bar"), None)
+    Y = {"x": [str(v) for v in 봉.x],
+         "lo": [float(v) for v in 봉.low], "hi": [float(v) for v in 봉.high],
+         "v": [float(v) for v in 막대.y] if 막대 is not None else []}
+    f = go.Figure(fig)
+    f.update_layout(template="plotly_white",
+                    font=dict(family='"Source Sans Pro", -apple-system, "Malgun Gothic", sans-serif'))
+    높이 = int(f.layout.height or 480)
+    html = (_그래프_HTML.replace("__GESTURE__", _손가락_JS)
+            .replace("__PLOTLY_URL__", _PLOTLY_URL).replace("__H__", str(높이))
+            .replace("__FIG__", f.to_json().replace("</", "<\\/"))
+            .replace("__Y__", json.dumps(Y)))
+    components.html(html, height=높이 + 4)
+
+
 def 이후_표(결과, 매수=False):
     if 결과["이후"] is None:
         return
@@ -873,6 +1058,7 @@ canvas{position:absolute;inset:0;width:100%;height:100%}
 <div id="info"></div>
 <div id="wrap"><canvas id="cv"></canvas></div>
 <div class="row"><span id="d0"></span><span id="mx"></span><span id="d1"></span></div>
+<script>__GESTURE__</script>
 <script>
 const D = __DATA__, CHK = __CHK__, BASE = 60, MIN = 10;
 const N = D.d.length, W = window;
@@ -934,50 +1120,23 @@ $('zin').onclick = () => zoomAt(1, cnt / 1.5);
 $('zout').onclick = () => zoomAt(1, cnt * 1.5);
 $('zreset').onclick = reset;
 
-// 손가락·마우스 제스처: 두 손가락 = 확대·축소, 한 손가락 끌기 = 좌우 이동, 짧게 누름 = 수치, 두 번 누름 = 원래대로
-const pts = new Map(); let gs = null, lastTap = 0;
-const lx = e => e.clientX - wrap.getBoundingClientRect().left;
-function begin() {
-  const a = [...pts.values()];
-  if (a.length >= 2) gs = {t: 'pinch', d0: Math.abs(a[0].x - a[1].x) || 1, c0: cnt,
-    f: ((a[0].x + a[1].x) / 2) / wrap.clientWidth, s0: start};
-  else if (a.length === 1) gs = {t: 'pan', x0: a[0].x, y0: a[0].y, s0: start, moved: false, t0: Date.now()};
-  else gs = null;
-}
-wrap.addEventListener('pointerdown', e => {
-  try { wrap.setPointerCapture(e.pointerId); } catch (_) {}
-  pts.set(e.pointerId, {x: lx(e), y: e.clientY}); begin();
-});
-wrap.addEventListener('pointermove', e => {
-  if (!pts.has(e.pointerId) || !gs) return;
-  pts.set(e.pointerId, {x: lx(e), y: e.clientY});
-  const a = [...pts.values()];
-  if (gs.t === 'pinch' && a.length >= 2) {
-    const d = Math.max(Math.abs(a[0].x - a[1].x), 8);
-    const anchor = gs.s0 + gs.f * gs.c0;
-    cnt = gs.c0 * gs.d0 / d; clampView(); start = anchor - gs.f * cnt; draw();
-  } else if (gs.t === 'pan') {
-    const dx = a[0].x - gs.x0;
-    if (Math.abs(dx) > 6 || Math.abs(a[0].y - gs.y0) > 6) gs.moved = true;
-    if (gs.moved) { start = gs.s0 - dx / (wrap.clientWidth / cnt); draw(); }
-  }
-});
-const end = e => {
-  if (!pts.has(e.pointerId)) return;
-  const was = gs; pts.delete(e.pointerId);
-  if (was && was.t === 'pan' && !was.moved && pts.size === 0 && e.type === 'pointerup') {
-    const now = Date.now();
-    if (now - lastTap < 300) { reset(); lastTap = 0; return; }
-    lastTap = now;
-    const i = start + Math.floor(lx(e) / (wrap.clientWidth / cnt));
+// 손가락·마우스 제스처 (공통 함수 '손가락': 두 손가락 = 확대·축소, 옆으로 끌기 = 이동,
+// 위아래로 끌기 = 화면 스크롤, 짧게 누름 = 수치, 두 번 누름 = 원래대로)
+let g0 = {s: start, c: cnt};
+손가락(wrap, {
+  start: () => { g0 = {s: start, c: cnt}; },
+  pinch: (px0, k, px) => {
+    const w = wrap.clientWidth, anchor = g0.s + px0 / w * g0.c;
+    cnt = g0.c * k; clampView(); start = anchor - px / w * cnt; draw();
+  },
+  pan: dx => { start = g0.s - dx / (wrap.clientWidth / g0.c); draw(); },
+  tap: px => {
+    const i = start + Math.floor(px / (wrap.clientWidth / cnt));
     sel = (i === sel) ? -1 : Math.max(start, Math.min(start + cnt - 1, i)); draw();
-  }
-  begin(); if (gs && gs.t === 'pan') gs.moved = true;   // 두 손가락 중 하나만 뗀 경우 수치 선택 안 함
-};
-wrap.addEventListener('pointerup', end); wrap.addEventListener('pointercancel', end);
-wrap.addEventListener('wheel', e => {                     // PC: 마우스 휠로 확대·축소
-  e.preventDefault(); zoomAt(lx(e) / wrap.clientWidth, cnt * (e.deltaY > 0 ? 1.2 : 1 / 1.2));
-}, {passive: false});
+  },
+  dbl: reset,
+  wheel: (px, k) => zoomAt(px / wrap.clientWidth, cnt * k),
+});
 W.addEventListener('resize', draw);
 
 // 위쪽 '거래량' 칸(체크박스)을 누를 때만 이 그래프가 보이도록
@@ -1013,7 +1172,8 @@ def 거래량_그래프(df, 코드, 일수=250):
         "p": [round(float(x), 2) if pd.notna(x) else 0.0 for x in 등락],
         "m": [round(float(x)) if pd.notna(x) else None for x in 평균20],
     }
-    html = (_거래량_HTML.replace("__DATA__", json.dumps(자료).replace("</", "<\\/"))
+    html = (_거래량_HTML.replace("__GESTURE__", _손가락_JS)
+            .replace("__DATA__", json.dumps(자료).replace("</", "<\\/"))
             .replace("__CHK__", json.dumps(f"vol-{코드}")))
     components.html(html, height=250)
 
@@ -1186,7 +1346,8 @@ def 와이코프_차트(이름, 결과, 코드, 모드="매집"):
                                      marker=dict(symbol="triangle-up" if 아래 else "triangle-down",
                                                  size=12, color=색),
                                      text=[ev["이름"]],
-                                     textposition="bottom center" if 아래 else "top center",
+                                     textposition=("bottom" if 아래 else "top") + (
+                                         " left" if i > len(v) * 0.8 else " right" if i < len(v) * 0.1 else " center"),
                                      textfont=dict(size=11, color=색),
                                      hovertext=f"{ev['이름']} · {ev['가격']:,.0f}<br>{ev['뜻']}",
                                      hoverinfo="text"),
@@ -1206,7 +1367,7 @@ def 와이코프_차트(이름, 결과, 코드, 모드="매집"):
                       xaxis_rangeslider_visible=False, showlegend=False,
                       title=dict(text=f"{이름} · 와이코프 {모드} 구간 (일봉)", y=0.98, yanchor="top"),
                       bargap=0.15)
-    꽉차게(st.plotly_chart, fig, key=f"chart_{코드}_wyckoff_{모드}")
+    그래프(fig)
     크게보기_버튼(fig, f"{이름} · 와이코프 {모드} 구간")
 
 
