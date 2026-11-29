@@ -15,6 +15,7 @@ import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # 같은 폴더의 sell_check.py 사용
 import sell_check as sc
 import watchlist as wl
+import wyckoff as wy
 
 st.set_page_config(page_title="매매 신호 판단기", page_icon="📊", layout="centered")
 
@@ -1088,7 +1089,7 @@ def 한종목(코드, 이름):
     if len(df) <= sc.바닥_기간 + 1:
         st.warning("상장된 지 얼마 안 되어 데이터가 부족합니다 (약 6개월 이상 필요).")
         return
-    매수탭, 매도탭 = st.tabs(["🔵 매수 판단", "🔴 매도 판단"])
+    매수탭, 매도탭, 와이코프탭 = st.tabs(["🔵 매수 판단", "🔴 매도 판단", "📐 와이코프"])
     with 매수탭:
         st.caption("룰: 주가가 한참 떨어진 바닥에서 거래량이 터지는데도 주가가 더 안 빠지면 매수")
         오늘, 신호날 = sc.판단_매수(df)
@@ -1116,8 +1117,313 @@ def 한종목(코드, 이름):
         조건_카드(결과["기준일"])
         이후_표(결과)
         차트(이름, df, 신호날, 코드=코드)
+    with 와이코프탭:
+        와이코프_탭(이름, 코드, df)
     st.divider()
 
+
+# ─────────────────────────────────────────────
+# 📐 와이코프 탭 (계산은 wyckoff.py) — 매집(바닥) / 분산(고점)
+# ─────────────────────────────────────────────
+_와이_색 = {"SC": "#ef6c00", "AR": "#757575", "ST": "#757575", "SPRING": "#2e7d32",
+           "SOS": "#2e7d32", "LPS": "#2e7d32", "BREAK": "#c62828", "FAIL": "#c62828",
+           "BC": "#ef6c00", "ARD": "#757575", "STD": "#757575", "UTAD": "#c62828",
+           "SOW": "#c62828", "LPSY": "#c62828", "UP": "#2e7d32", "BACK": "#2e7d32"}
+_와이_아래 = {"SC", "ST", "SPRING", "LPS", "BREAK", "ARD", "SOW"}      # 봉 아래에 표시할 신호
+_와이_점 = {"SC": "🟠", "SPRING": "🟢", "SOS": "🟢", "LPS": "🟢", "BREAK": "🔴", "FAIL": "🔴",
+           "BC": "🟠", "UTAD": "🔴", "SOW": "🔴", "LPSY": "🔴", "UP": "🟢", "BACK": "🟢"}
+_와이_국면 = {
+    "매집": {"A": "A · 하락 멈춤", "B": "B · 물량 모으기", "C": "C · 함정(스프링)",
+           "D": "D · 힘 확인", "E": "E · 상승", "붕괴": "하단 붕괴", "실패": "돌파 실패",
+           "없음": "매집 구간 없음"},
+    "분산": {"A": "A · 상승 멈춤", "B": "B · 물량 넘기기", "C": "C · 함정(UTAD)",
+           "D": "D · 약세 확인", "E": "E · 하락", "상승지속": "상단 돌파 (상승 지속)",
+           "복귀": "하단 복귀", "없음": "분산 구간 없음"},
+}
+_와이_모드 = {"매집 (바닥)": "매집", "분산 (고점)": "분산"}
+
+
+def 와이코프_차트(이름, 결과, 코드, 모드="매집"):
+    d, 박스 = 결과["d"], 결과["박스"]
+    처음 = max(0, 박스["시작"] - 40) if 박스 else max(0, len(d) - 120)
+    처음 = min(처음, max(0, len(d) - 120))                 # 최소 120일은 보이게
+    v = d.iloc[처음:]
+    x = [f"{t:%Y-%m-%d}" for t in v.index]
+    평균20 = d["Volume"].rolling(20).mean().iloc[처음:]
+
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.72, 0.28],
+                        vertical_spacing=0.04)
+    fig.add_trace(go.Candlestick(x=x, open=v["Open"], high=v["High"], low=v["Low"],
+                                 close=v["Close"], name="주가", showlegend=False,
+                                 increasing_line_color="#d32f2f", increasing_fillcolor="#d32f2f",
+                                 decreasing_line_color="#1565c0", decreasing_fillcolor="#1565c0"),
+                  row=1, col=1)
+
+    vol색 = ["rgba(150,150,150,.45)"] * len(v)
+    if 박스:
+        s, e = 박스["시작"] - 처음, min(박스["끝"], len(d) - 1) - 처음
+        상, 하 = 박스["상단"], 박스["하단"]
+        채움 = "rgba(46,125,50,.07)" if 모드 == "매집" else "rgba(198,40,40,.07)"
+        fig.add_trace(go.Scatter(x=[x[s], x[e], x[e], x[s], x[s]], y=[하, 하, 상, 상, 하],
+                                 fill="toself", fillcolor=채움, mode="lines",
+                                 line=dict(width=0), hoverinfo="skip", showlegend=False),
+                      row=1, col=1)
+        끝남 = len(d) - 1 - 박스["끝"] > 40                    # 오래전에 끝난 박스는 점선을 조금만
+        선끝 = min(len(v) - 1, e + 20) if 끝남 else len(v) - 1
+        for y, 글 in ((상, "박스 상단"), (하, "박스 하단")):
+            fig.add_trace(go.Scatter(x=[x[s], x[선끝]], y=[y, y], mode="lines",
+                                     line=dict(color="#555", width=1, dash="dash"),
+                                     name=f"{글} {y:,.0f}", hoverinfo="name", showlegend=False),
+                          row=1, col=1)
+        for ev in 결과["사건"]:
+            i = ev["위치"] - 처음
+            if i < 0:
+                continue
+            색 = _와이_색[ev["종류"]]
+            아래 = ev["종류"] in _와이_아래
+            y = v["Low"].iloc[i] * 0.975 if 아래 else v["High"].iloc[i] * 1.025
+            fig.add_trace(go.Scatter(x=[x[i]], y=[y], mode="markers+text", showlegend=False,
+                                     marker=dict(symbol="triangle-up" if 아래 else "triangle-down",
+                                                 size=12, color=색),
+                                     text=[ev["이름"]],
+                                     textposition="bottom center" if 아래 else "top center",
+                                     textfont=dict(size=11, color=색),
+                                     hovertext=f"{ev['이름']} · {ev['가격']:,.0f}<br>{ev['뜻']}",
+                                     hoverinfo="text"),
+                          row=1, col=1)
+            vol색[i] = 색
+
+    fig.add_trace(go.Bar(x=x, y=v["Volume"], marker_color=vol색, name="거래량", showlegend=False),
+                  row=2, col=1)
+    fig.add_trace(go.Scatter(x=x, y=평균20, mode="lines", line=dict(color="#888", width=1, dash="dot"),
+                             name="20일 평균", hoverinfo="skip", showlegend=False),
+                  row=2, col=1)
+    n = len(v)
+    위치들 = sorted({round(i * (n - 1) / 5) for i in range(6)}) if n > 1 else [0]
+    fig.update_xaxes(type="category", tickmode="array", tickvals=[x[i] for i in 위치들],
+                     ticktext=[f"{v.index[i]:%y.%m/%d}" for i in 위치들], tickangle=0)
+    fig.update_layout(height=520, margin=dict(l=10, r=10, t=50, b=10),
+                      xaxis_rangeslider_visible=False, showlegend=False,
+                      title=dict(text=f"{이름} · 와이코프 {모드} 구간 (일봉)", y=0.98, yanchor="top"),
+                      bargap=0.15)
+    꽉차게(st.plotly_chart, fig, key=f"chart_{코드}_wyckoff_{모드}")
+    크게보기_버튼(fig, f"{이름} · 와이코프 {모드} 구간")
+
+
+def _와이_안내_상자(결과, 모드):
+    if 모드 == "매집":
+        제목, 설명, 단계 = wy.매수_안내(결과)
+        머리 = "언제 사면 좋을까?"
+        색표 = {"좋음": ("#2e7d32", "#e8f5e9", "🟢"), "공격": ("#ef6c00", "#fff3e0", "🟠"),
+              "늦음": ("#ef6c00", "#fff3e0", "🟠"), "피함": ("#c62828", "#ffebee", "🔴")}
+    else:
+        제목, 설명, 단계 = wy.매도_안내(결과)
+        머리 = "갖고 있다면 언제 팔까?"
+        색표 = {"경고": ("#c62828", "#ffebee", "🔴"), "주의": ("#ef6c00", "#fff3e0", "🟠"),
+              "안심": ("#2e7d32", "#e8f5e9", "🟢")}
+    색, 배경, 아이콘 = 색표.get(단계, ("#555", "#f3f3f3", "⏳"))
+    st.markdown(
+        f"<div style='border:1px solid {색};background:{배경};padding:10px 14px;border-radius:6px;margin:8px 0 12px 0'>"
+        f"<div style='font-size:13px;color:#666'>{머리}</div>"
+        f"<div style='font-size:18px;font-weight:700;color:{색}'>{아이콘} {제목}</div>"
+        f"<div style='font-size:15px;margin-top:4px'>{설명}</div></div>",
+        unsafe_allow_html=True)
+
+
+def _와이_판정_상자(결과, 모드, 마지막):
+    국면, 오래됨 = 결과["국면"], 결과["오래됨"]
+    if 모드 == "매집":
+        좋음 = 국면 in ("C", "D", "E") and not 오래됨
+        나쁨 = 국면 in ("붕괴", "실패") and not 오래됨
+    else:
+        좋음 = 국면 in ("상승지속", "복귀") and not 오래됨
+        나쁨 = 국면 in ("C", "D", "E") and not 오래됨
+    색, 배경 = ("#2e7d32", "#e8f5e9") if 좋음 else (("#c62828", "#ffebee") if 나쁨 else ("#555", "#f3f3f3"))
+    st.markdown(
+        f"<div style='border-left:5px solid {색};background:{배경};padding:10px 14px;border-radius:0 6px 6px 0'>"
+        f"<div style='font-size:13px;color:#666'>{마지막:%Y-%m-%d} 종가 기준 · 지금 국면</div>"
+        f"<div style='font-size:22px;font-weight:700;color:{색}'>{_와이_국면[모드].get(국면, 국면)}</div>"
+        f"<div style='font-size:15px;margin-top:4px'>{결과['한줄']}</div></div>",
+        unsafe_allow_html=True)
+
+
+def _와이_예시(코드, 모드):
+    if 모드 == "매집":
+        st.caption("연습용 가상 주가예요. 투매 → 반등 → 재테스트 → 스프링 → 돌파 → 눌림 → 상승이 모두 나오는 모양입니다.")
+        예시 = wy.분석(wy.예시_데이터())
+        와이코프_차트("예시 종목", 예시, f"{코드}_ex", 모드)
+        st.markdown(
+            "- **초록 영역과 점선**: 매집 박스 (아래 = 박스 하단, 위 = 박스 상단)\n"
+            "- **주황 ▲ SC**: 하락 끝 투매 · **회색 AR·ST**: 박스를 만드는 반등과 재테스트\n"
+            "- **초록 ▲ 스프링 · ▼ SOS · ▲ LPS**: 매수 쪽 신호 (아래 거래량 막대도 같은 색)\n"
+            "- 빨강 표시가 나오면 하단 붕괴나 돌파 실패예요")
+    else:
+        st.caption("연습용 가상 주가예요. 과열 → 급락 → 재시험 → 가짜 돌파 → 하단 붕괴 → 약한 반등 → 하락이 모두 나오는 모양입니다.")
+        예시 = wy.분석_분산(wy.예시_데이터_분산())
+        와이코프_차트("예시 종목", 예시, f"{코드}_ex", 모드)
+        st.markdown(
+            "- **빨간 영역과 점선**: 분산 박스 (위 = 박스 상단, 아래 = 박스 하단)\n"
+            "- **주황 ▼ BC**: 상승 끝 과열 매수 · **회색 AR·ST**: 박스를 만드는 급락과 재시험\n"
+            "- **빨강 ▼ UTAD · ▲ SOW · ▼ LPSY**: 매도 쪽 신호 (아래 거래량 막대도 같은 색)\n"
+            "- 초록 표시가 나오면 상단 돌파(상승 지속)나 하단 복귀예요")
+
+
+def _와이_진행줄(라벨, 단계들, 결과, 켜짐색):
+    국면 = 결과["국면"]
+    오래됨 = 결과["오래됨"]
+    칸 = []
+    for 글자, 이름 in 단계들:
+        켜짐 = (국면 == 글자) and not 오래됨
+        배경, 글색, 굵기 = (켜짐색, "#fff", "700") if 켜짐 else ("#eee", "#999", "400")
+        칸.append(f"<div style='flex:1;background:{배경};color:{글색};font-weight:{굵기};text-align:center;"
+                 f"padding:4px 2px;border-radius:4px;font-size:12px;line-height:1.25'>{글자}<br>{이름}</div>")
+    if 국면 in (None, "없음"):
+        꼬리 = "패턴 없음"
+    elif 오래됨:
+        꼬리 = "지난 패턴 (지금은 없음)"
+    elif 국면 in ("붕괴", "실패", "상승지속", "복귀"):
+        꼬리 = {"붕괴": "❗ 바닥 무너짐", "실패": "❗ 돌파 실패", "상승지속": "✅ 고점 경고 해제",
+              "복귀": "✅ 하단 복귀"}[국면]
+    else:
+        꼬리 = ""
+    꼬리 = f"<div style='font-size:12px;color:#666;margin-top:2px'>{꼬리}</div>" if 꼬리 else ""
+    return (f"<div style='margin-top:8px'><div style='font-size:13px;color:#444;margin-bottom:3px'>{라벨}</div>"
+            f"<div style='display:flex;gap:3px'>{''.join(칸)}</div>{꼬리}</div>")
+
+
+def 와이코프_신호등(df):
+    """매집·분산을 합친 '지금 할 일' — 와이코프 탭 맨 위"""
+    매, 분 = wy.분석(df), wy.분석_분산(df)
+    j = wy.종합(매, 분)
+    색 = j["색"]
+    줄들 = [(p, 표, 글, False) for p, 표, 글 in j["가격들"]] + [(j["지금"], "📍", "지금 가격", True)]
+    줄들.sort(key=lambda t: -t[0])
+    사다리 = []
+    for p, 표, 글, 지금 in 줄들:
+        if 지금:
+            사다리.append(f"<div style='background:#fff8d6;border-radius:4px;padding:4px 6px;font-weight:700'>"
+                        f"📍 지금 {p:,.0f}원</div>")
+        else:
+            차 = (p / j["지금"] - 1) * 100
+            사다리.append(f"<div style='padding:4px 6px'>{표} <b>{p:,.0f}원</b> "
+                        f"<span style='color:#888;font-size:12px'>({차:+.1f}%)</span><br>"
+                        f"<span style='font-size:13px;color:#444'>{글}</span></div>")
+    가격칸 = ""
+    if j["가격들"]:
+        가격칸 = ("<div style='margin-top:10px;border-top:1px solid #ddd;padding-top:8px'>"
+                "<div style='font-size:13px;color:#666;margin-bottom:2px'>지켜볼 가격 (종가 기준)</div>"
+                + "".join(사다리) + "</div>")
+    st.markdown(
+        f"<div style='border:2px solid {색};border-radius:10px;padding:12px 14px;margin:4px 0 6px 0'>"
+        f"<div style='font-size:13px;color:#666'>와이코프로 본 지금 할 일 · {df.index[-1]:%Y-%m-%d} 종가 기준</div>"
+        f"<div style='font-size:26px;font-weight:800;color:{색};margin:2px 0'>{j['아이콘']} {j['제목']}</div>"
+        f"<div style='font-size:15px'>{j['설명']}</div>"
+        f"{가격칸}"
+        f"{_와이_진행줄('바닥 패턴 (매집) — 어디까지 왔나', wy.단계_매집, 매, '#2e7d32')}"
+        f"{_와이_진행줄('고점 패턴 (분산) — 어디까지 왔나', wy.단계_분산, 분, '#c62828')}"
+        f"<div style='font-size:12px;color:#888;margin-top:8px'>🟢 사기 · 🟡 기다리기 · 🔴 팔기/사지 않기 · ⚪ 신호 없음 · ✋ 손절선"
+        f" — 공부용 참고이며 매수·매도 추천이 아닙니다.</div></div>",
+        unsafe_allow_html=True)
+
+
+def 와이코프_탭(이름, 코드, df):
+    와이코프_신호등(df)
+    st.markdown("<div style='font-size:14px;color:#666;margin:10px 0 2px 0'>자세히 보기</div>",
+                unsafe_allow_html=True)
+    선택 = 고르기("와이코프 종류", list(_와이_모드), "매집 (바닥)", f"wy_mode_{코드}")
+    모드 = _와이_모드[선택]
+    if 모드 == "매집":
+        st.caption("매집: 하락 끝 박스권에서 큰손이 물량을 모으는 흔적 "
+                   "(투매 → 반등 → 재테스트 → 스프링 → 돌파 → 눌림)을 찾아 그립니다.")
+    else:
+        st.caption("분산: 상승 끝 박스권에서 큰손이 물량을 넘기는 흔적 "
+                   "(과열 매수 → 급락 → 재시험 → 가짜 돌파 → 하단 붕괴 → 약한 반등)을 찾아 그립니다.")
+    if st.button("🔄 최신 시세로 다시 보기", key=f"wy_ref_{코드}"):
+        주가.clear()
+        (getattr(st, "rerun", None) or st.experimental_rerun)()
+
+    결과 = wy.분석(df) if 모드 == "매집" else wy.분석_분산(df)
+    국면 = 결과["국면"]
+    if 국면 in (None, "없음"):
+        st.info(결과["한줄"])
+        _와이_안내_상자(결과, 모드)
+        with st.expander(f"📘 {모드} 구간이 잡히면 이렇게 표시돼요 (예시)", expanded=True):
+            _와이_예시(코드, 모드)
+    else:
+        _와이_판정_상자(결과, 모드, df.index[-1])
+        _와이_안내_상자(결과, 모드)
+        박스 = 결과["박스"]
+        c1, c2, c3 = st.columns(3)
+        c1.metric("박스 하단", f"{박스['하단']:,.0f}")
+        c2.metric("박스 상단", f"{박스['상단']:,.0f}",
+                  f"하단보다 {(박스['상단'] / 박스['하단'] - 1) * 100:.0f}% 위", delta_color="off")
+        c3.metric("박스 기간", f"{박스['기간']}거래일")
+        if 결과["거래량"] is not None:
+            비 = 결과["거래량"]
+            줄어듦 = "매집에 좋은 모양" if 모드 == "매집" else "사려는 힘이 약해지는 모양"
+            st.caption((f"📉 박스 안 거래량이 갈수록 줄고 있어요 ({줄어듦})" if 비 < 0.85 else
+                        "📈 박스 안 거래량이 갈수록 늘고 있어요" if 비 > 1.15 else
+                        "➖ 박스 안 거래량은 비슷한 수준이에요") + f" · 뒤쪽/앞쪽 {비:.2f}배")
+
+    와이코프_차트(이름, 결과, 코드, 모드)
+
+    if 결과["사건"]:
+        st.markdown("**찾은 신호**")
+        줄 = [f"{_와이_점.get(ev['종류'], '⚪')} **{ev['날짜']:%Y-%m-%d} {ev['이름']}** "
+             f"({ev['가격']:,.0f}) — {ev['뜻']}" for ev in 결과["사건"]]
+        st.markdown("  \n".join(줄))
+
+    if 모드 == "매집":
+        with st.expander("💡 언제 사면 좋을까? (와이코프 매수 3자리)"):
+            st.markdown(
+                "와이코프에서는 **박스 안에서 사지 않고, 큰손이 물량을 다 모았다는 흔적이 보인 뒤에** 삽니다. "
+                "대표적인 자리는 세 곳이에요.\n\n"
+                "| 자리 | 성격 | 손절선 | 장단점 |\n|---|---|---|---|\n"
+                "| ① 스프링 직후 | 공격적 | 스프링 저가 아래 | 가장 싸게 사지만, 진짜 붕괴일 수도 있어요 |\n"
+                "| ② SOS 돌파일 | 중간 | 박스 상단 아래 | 확인 후 사지만, 이미 많이 오른 날이라 비쌀 수 있어요 |\n"
+                "| ③ LPS 눌림 | 보수적 · **초보자 추천** | LPS 저가 또는 박스 상단 아래 | 돌파와 버팀을 모두 확인하고 사요. 눌림 없이 바로 오르면 놓칠 수 있어요 |\n\n"
+                "**사지 않는 게 좋은 때**\n"
+                "- 박스 한가운데 (위아래 어느 쪽으로 갈지 모름)\n"
+                "- 박스 하단이 무너졌을 때 (스프링과 달리 며칠째 회복을 못 함)\n"
+                "- 박스를 벗어나 이미 크게 오른 뒤 따라 사기\n\n"
+                "**손절은 미리 정해 두세요.** 와이코프 신호도 자주 틀려요. "
+                "산 이유(스프링·돌파·눌림)가 깨지는 가격, 즉 위 표의 손절선 아래로 내려가면 팔고 다시 기다리는 게 원칙이에요.")
+        with st.expander("와이코프 매집 판정 기준 보기"):
+            st.markdown(
+                f"- **SC 투매**: {wy.하락_확인일}일 고점보다 {wy.하락_비율 * 100:.0f}% 이상 빠진 상태에서, "
+                f"거래량이 20일 평균의 {wy.투매_거래량}배 이상 터진 바닥\n"
+                f"- **AR 반등**: SC 뒤 30일 안의 최고가 (SC보다 {wy.반등_최소 * 100:.0f}~{wy.반등_최대 * 100:.0f}% 위) → 박스 상단\n"
+                "- **ST 재테스트**: 하단 근처(+5% 안)로 다시 내려왔는데 거래량은 SC보다 적음\n"
+                f"- **스프링**: 하단을 {wy.스프링_깊이 * 100:.0f}% 안쪽으로 깼다가 3일 안에 종가가 하단 위로 회복\n"
+                f"- **SOS 돌파**: 종가가 상단을 넘고 거래량이 20일 평균의 {wy.돌파_거래량}배 이상\n"
+                "- **LPS 눌림**: 돌파 후 25일 안의 첫 눌림이 상단 -5% 안에서 버팀\n"
+                "- **하단 붕괴 / 돌파 실패**: 종가가 하단 95% 아래(또는 상단 97% 아래)로 3일 연속\n\n"
+                "일봉 기준이라 장중에는 오늘 봉이 현재가로 계속 바뀝니다. 판정은 장 마감 뒤가 가장 정확해요. "
+                "이 판정은 공부용 참고 자료이고 매수·매도 추천이 아닙니다.")
+    else:
+        with st.expander("💡 갖고 있다면 언제 팔까? (와이코프 매도 3자리)"):
+            st.markdown(
+                "분산 구간에서는 **박스 안에서 새로 사지 않고, 갖고 있다면 큰손이 물량을 다 넘긴 흔적이 보일 때** 팝니다.\n\n"
+                "| 자리 | 성격 | 다시 볼 기준 | 장단점 |\n|---|---|---|---|\n"
+                "| ① UTAD 직후 | 공격적 | 상단 위로 다시 며칠 버티면 진짜 돌파 | 가장 비싸게 팔지만, 진짜 돌파일 수도 있어요 (일부만 파는 방법도 있어요) |\n"
+                "| ② SOW 하단 붕괴 | 중간 · **초보자 추천** | 하단 위로 다시 올라오면 복귀 | 약세를 확인하고 팔아요. 고점보다는 낮은 가격이에요 |\n"
+                "| ③ LPSY 약한 반등 | 늦었을 때 | — | 붕괴 때 못 팔았다면 마지막 기회. 기다리다 E 국면에서 크게 잃는 경우가 많아요 |\n\n"
+                "**주의할 점**\n"
+                "- 분산처럼 보이던 박스가 실제로는 **재매집**(오르는 중간에 쉬어 가는 구간)일 때도 많아요. "
+                "그래서 UTAD 하나만 보고 전부 팔기보다는 하단이 깨지는지까지 확인하는 게 일반적이에요.\n"
+                "- 분산 박스 안에서 \"싸 보인다\"고 새로 사는 건 피하세요.")
+        with st.expander("와이코프 분산 판정 기준 보기"):
+            st.markdown(
+                f"- **BC 과열 매수**: {wy.하락_확인일}일 저점보다 {wy.하락_비율 * 100:.0f}% 이상 오른 상태에서, "
+                f"거래량이 20일 평균의 {wy.투매_거래량}배 이상 터진 고점\n"
+                "- **AR 급락**: BC 뒤 30일 안의 최저가 → 박스 하단\n"
+                "- **ST 재시험**: 상단 근처(-5% 안)로 다시 올라왔는데 거래량은 BC보다 적음\n"
+                "- **UTAD 가짜 돌파**: 상단을 조금(약 8% 안쪽) 넘었다가 3일 안에 종가가 상단 아래로 복귀\n"
+                f"- **SOW 하단 붕괴**: 종가가 하단 아래로 내려가고 거래량이 20일 평균의 {wy.돌파_거래량}배 이상\n"
+                "- **LPSY 약한 반등**: 붕괴 후 25일 안의 첫 반등이 하단 +5% 안에서 막힘\n"
+                "- **상단 돌파 / 하단 복귀**: 종가가 상단 위로(또는 하단 위로) 3일 연속 → 분산 신호가 약해짐\n\n"
+                "매집 찾기와 같은 계산을 주가를 위아래로 뒤집어서 씁니다. "
+                "이 판정은 공부용 참고 자료이고 매수·매도 추천이 아닙니다.")
 
 # ─────────────────────────────────────────────
 # 화면
@@ -1132,6 +1438,14 @@ div[data-testid="stTextInput"] input::placeholder, .stTextInput input::placehold
 div[data-testid="stFormSubmitButton"] button { min-height: 3em; }
 div[data-testid="stFormSubmitButton"] button p {
     font-size: 22px !important; font-weight: 800 !important; }
+/* 탭 이름(매수 판단·매도 판단·와이코프): 굵고 조금 크게 */
+div[data-testid="stTabs"] [role="tab"] p,
+div[data-testid="stTab"] p,
+.stTabs button[data-baseweb="tab"] p {
+    font-size: 17px !important; font-weight: 700 !important; }
+/* 와이코프 '매집 (바닥) / 분산 (고점)' 선택 버튼: 굵고 조금 크게 (기간·봉 버튼은 그대로) */
+[class*="st-key-wy_mode_"] p {
+    font-size: 17px !important; font-weight: 700 !important; }
 </style>""", unsafe_allow_html=True)
 
 # 제목: 화면 폭에 맞춰 글자 크기가 줄어들어 모바일에서도 항상 한 줄
