@@ -12,7 +12,10 @@ Streamlit 앱은 재시작하면 파일이 사라지므로, 관심종목은 내 
   - 토큰이 없으면(내 PC) 같은 폴더의 watchlist.json 파일에 저장
 
 저장 모양:
-  { "user@gmail.com": { "종목": {"005930": "삼성전자"}, "매수": true, "매도": true } }
+  { "user@gmail.com": { "종목": {"005930": "삼성전자"}, "매수": true, "매도": true,
+                        "관심": {"005930": "삼성전자"} } }
+  - 종목: 신호 알림 메일을 받을 종목 (notify.py 가 사용)
+  - 관심: 앱 첫 화면에 시세 목록으로 보여줄 관심종목 (앱에서만 사용, 등록 순서 유지)
 """
 import json
 import os
@@ -92,7 +95,7 @@ def 불러오기():
 
 
 def 저장(data):
-    글 = json.dumps(data, ensure_ascii=False, indent=1, sort_keys=True)
+    글 = json.dumps(data, ensure_ascii=False, indent=1)   # 정렬하지 않음 (관심종목 순서 유지)
     t = _토큰()
     if not t:
         with open(_로컬파일, "w", encoding="utf-8") as f:
@@ -108,7 +111,7 @@ def 저장(data):
 # 한 사람 단위로 다루기
 # ─────────────────────────────────────────────
 def _기본():
-    return {"종목": {}, "매수": True, "매도": True}
+    return {"종목": {}, "매수": True, "매도": True, "관심": {}}
 
 
 def 내설정(data, email):
@@ -122,7 +125,7 @@ def 바꾸기(email, 함수):
     data = 불러오기()
     설정 = 내설정(data, email)
     함수(설정)
-    if 설정["종목"] or not (설정["매수"] and 설정["매도"]):
+    if 설정["종목"] or 설정["관심"] or not (설정["매수"] and 설정["매도"]):
         data[email] = 설정
     else:
         data.pop(email, None)

@@ -170,6 +170,157 @@ def 내_알림_종목():
 
 
 # ─────────────────────────────────────────────
+# 관심종목 (첫 화면에 영웅문 관심종목창처럼 시세 목록으로 펼쳐 보여줌)
+#   저장: 알림 종목과 같은 저장소(watchlist.py)의 "관심" 항목 — 로그인한 사람별, 등록 순서 유지
+# ─────────────────────────────────────────────
+def 관심_목록():
+    설정 = 알림설정(사용자) if 사용자 else None
+    return None if 설정 is None else dict(설정["관심"])
+
+
+def 관심_버튼(코드, 이름):
+    """종목 결과 위에 [⭐ 관심종목에 추가 / ☆ 관심종목에서 빼기] 버튼"""
+    관심 = 관심_목록()
+    if 관심 is None:
+        return
+    있음 = 코드 in 관심
+    if st.button("☆ 관심종목에서 빼기" if 있음 else "⭐ 관심종목에 추가", key=f"관심_{코드}"):
+        def 고치기(s):
+            if 있음:
+                s["관심"].pop(코드, None)
+            else:
+                s["관심"][코드] = 이름
+        if 알림_바꾸기(사용자, 고치기):
+            st.rerun()
+
+
+def _관심_보기(코드):
+    """목록에서 종목을 누르면 아래에 그 종목 판단 화면을 보여줌"""
+    st.session_state["검색"] = [코드]
+    st.session_state["관심_선택"] = 코드
+
+
+def _관심_모두보기(코드들):
+    st.session_state["검색"] = list(코드들)
+    st.session_state["관심_선택"] = None
+
+
+def _관심_빼기(코드):
+    알림_바꾸기(사용자, lambda s: s["관심"].pop(코드, None))
+
+
+def _관심_옮기기(코드, 방향):
+    def 고치기(s):
+        k = list(s["관심"].items())
+        i = [c for c, _ in k].index(코드)
+        j = i + 방향
+        if 0 <= j < len(k):
+            k[i], k[j] = k[j], k[i]
+            s["관심"] = dict(k)
+    알림_바꾸기(사용자, 고치기)
+
+
+def _키_컨테이너(key):
+    try:
+        return st.container(key=key)
+    except TypeError:            # 아주 옛 Streamlit
+        return st.container()
+
+
+def _글자버튼(라벨, **kw):
+    try:
+        return st.button(라벨, type="tertiary", **kw)
+    except Exception:
+        return st.button(라벨, **kw)
+
+
+def 지수_줄():
+    """관심종목 목록 맨 아래 한 줄: 코스피 · 코스닥 현재 지수, 등락, 등락% (영웅문 하단 지수 표시처럼)"""
+    칸들 = []
+    for 시장, 이름 in (("KOSPI", "코스피"), ("KOSDAQ", "코스닥")):
+        try:
+            현재, 대비, 등락률, _, 색, 기호 = 시세값(지수(시장))
+            칸들.append(
+                f"<div style='display:flex;align-items:baseline;justify-content:center;gap:6px;"
+                f"white-space:nowrap;min-width:0'>"
+                f"<span style='font-size:clamp(11px,3.3vw,14px);font-weight:700'>{이름}</span>"
+                f"<span style='font-size:clamp(13px,3.9vw,17px);font-weight:700;color:{색}'>{현재:,.2f}</span>"
+                f"<span style='font-size:clamp(10px,3.1vw,13px);color:{색};line-height:1.15;text-align:right'>"
+                f"{기호}{abs(대비):,.2f}<br>{등락률:+.2f}%</span></div>")
+        except Exception:
+            칸들.append(f"<div style='text-align:center;color:#888;font-size:13px'>{이름} -</div>")
+    st.markdown(
+        "<div style='display:grid;grid-template-columns:1fr 1px 1fr;align-items:center;gap:0 6px;"
+        "border-top:1px solid rgba(128,128,128,.3);border-bottom:1px solid rgba(128,128,128,.3);"
+        "background:rgba(128,128,128,.06);padding:5px 2px;margin:4px 0 8px'>"
+        f"{칸들[0]}<div style='background:rgba(128,128,128,.3);height:2.2em'></div>{칸들[1]}</div>",
+        unsafe_allow_html=True)
+
+
+def 관심종목_화면():
+    """첫 화면 맨 위: ⭐ 관심종목 시세 목록 (처음부터 펼쳐져 있음)
+    한 줄 = 종목명(코드) | 현재가 | 등락(대비) | 거래량 — 휴대폰에서도 한 줄.
+    종목명을 누르면 아래에 그 종목 판단 화면이 열림."""
+    관심 = 관심_목록()
+    if 관심 is None:
+        if 사용자 and st.session_state.get("알림_오류"):
+            st.caption(f"⭐ 관심종목을 불러오지 못했습니다 ({st.session_state['알림_오류']}).")
+        return
+    with st.expander(f"⭐ 관심종목 ({len(관심)})", expanded=True):
+        if not 관심:
+            st.caption("아직 관심종목이 없습니다. 아래에서 종목을 검색한 뒤 "
+                       "**⭐ 관심종목에 추가**를 누르면 다음부터 여기서 바로 볼 수 있어요.")
+            return
+        편집 = st.session_state.get("관심_편집", False)
+        알림종목 = (알림설정(사용자) or {"종목": {}})["종목"]
+        선택 = st.session_state.get("관심_선택")
+        with _키_컨테이너("watchlist_box"):
+            # 편집할 때는 거래량 칸 대신 ↑ ↓ ✕ 버튼 (휴대폰 한 줄 유지)
+            비율 = [1.5, 1, 1.05] + ([0.45, 0.45, 0.45] if 편집 else [1.25])
+            머리 = st.columns(비율, vertical_alignment="bottom")
+            for 칸, 글 in zip(머리, ["종목명", "현재가", "등락(대비)"] + (["순서", "", "빼기"] if 편집 else ["거래량"])):
+                칸.markdown(f"<div class='wl-h'>{글}</div>", unsafe_allow_html=True)
+            목록 = list(관심.items())
+            with st.spinner("관심종목 시세를 불러오는 중..."):
+                for i, (코드, 이름) in enumerate(목록):
+                    칸 = st.columns(비율, vertical_alignment="center")
+                    with 칸[0]:
+                        표시 = ("▶ " if 코드 == 선택 else "") + 이름 + (" 🔔" if 코드 in 알림종목 else "")
+                        _글자버튼(표시, key=f"관심보기_{코드}", on_click=_관심_보기, args=(코드,),
+                                 help=f"{이름}({코드}) 매수·매도 판단 보기")
+                        칸[0].markdown(f"<div class='wl-code'>{코드}</div>", unsafe_allow_html=True)
+                    try:
+                        현재, 대비, 등락률, 거래량, 색, 기호 = 시세값(주가(코드))
+                        칸[1].markdown(f"<div class='wl-v' style='color:{색}'>{현재:,.0f}</div>",
+                                      unsafe_allow_html=True)
+                        칸[2].markdown(f"<div class='wl-v' style='color:{색}'>{기호}{abs(대비):,.0f}"
+                                      f"<div class='wl-s'>{등락률:+.2f}%</div></div>", unsafe_allow_html=True)
+                        if not 편집:
+                            칸[3].markdown(f"<div class='wl-v'>{거래량:,.0f}</div>", unsafe_allow_html=True)
+                    except Exception:
+                        칸[1].markdown("<div class='wl-v' style='color:#888'>-</div>", unsafe_allow_html=True)
+                        칸[2].markdown("<div class='wl-v' style='color:#888'>-</div>", unsafe_allow_html=True)
+                        if not 편집:
+                            칸[3].markdown("<div class='wl-v' style='color:#888'>불러오기 실패</div>",
+                                          unsafe_allow_html=True)
+                    if 편집:
+                        a, b, c = 칸[3], 칸[4], 칸[5]
+                        a.button("↑", key=f"관심위_{코드}", on_click=_관심_옮기기, args=(코드, -1),
+                                     disabled=i == 0, help="위로")
+                        b.button("↓", key=f"관심아래_{코드}", on_click=_관심_옮기기, args=(코드, 1),
+                                     disabled=i == len(목록) - 1, help="아래로")
+                        c.button("✕", key=f"관심빼기_{코드}", on_click=_관심_빼기, args=(코드,),
+                                     help="관심종목에서 빼기")
+        지수_줄()
+        a, b = st.columns(2)
+        with a:
+            꽉차게(st.button, "📋 모두 판단 보기", key="관심_모두", on_click=_관심_모두보기, args=(list(관심),))
+        b.toggle("✏️ 편집 (순서·빼기)", key="관심_편집")
+        st.caption("종목명을 누르면 아래에 매수·매도 판단이 열립니다. 🔔 = 신호 메일 받는 종목 · "
+                   "시세는 최대 10분 지연")
+
+
+# ─────────────────────────────────────────────
 # 판정
 # ─────────────────────────────────────────────
 def 판정하기(df, 오늘, 신호날):
@@ -669,6 +820,226 @@ def 이후_표(결과):
     꽉차게(st.dataframe, 표, hide_index=True)
 
 
+_거래량_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+html,body{margin:0;padding:0;background:transparent;overflow:hidden;
+  font-family:"Source Sans Pro",-apple-system,"Malgun Gothic",sans-serif;color:#31333F;}
+.row{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#888;gap:6px}
+#ttl{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#info{font-size:13px;line-height:1.4;min-height:2.8em;margin:3px 0 2px}
+#wrap{position:relative;height:150px;border-bottom:1px solid #ccc;touch-action:pan-y;
+  user-select:none;-webkit-user-select:none;cursor:crosshair}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+.btn{border:1px solid #ccc;background:#fff;color:#333;border-radius:6px;font-size:14px;
+  padding:0 9px;cursor:pointer;line-height:1.6;min-width:30px}
+.btns{display:flex;gap:4px;flex:0 0 auto}
+</style></head><body>
+<div class="row"><span id="ttl"></span>
+  <span class="btns"><button class="btn" id="zin" title="확대">＋</button><button class="btn" id="zout" title="축소">－</button><button class="btn" id="zreset" title="원래대로">↺</button></span></div>
+<div id="info"></div>
+<div id="wrap"><canvas id="cv"></canvas></div>
+<div class="row"><span id="d0"></span><span id="mx"></span><span id="d1"></span></div>
+<script>
+const D = __DATA__, CHK = __CHK__, BASE = 60, MIN = 10;
+const N = D.d.length, W = window;
+const cv = document.getElementById('cv'), wrap = document.getElementById('wrap');
+const $ = id => document.getElementById(id);
+const fmt = v => Math.round(v).toLocaleString('ko-KR');
+let cnt = Math.min(BASE, N), start = N - cnt, sel = -1;
+const HINT = '<span style="color:#888">👆 막대를 누르면 그날 수치 · 두 손가락으로 확대·축소 · 끌어서 좌우 이동 · 두 번 누르면 원래대로</span>';
+
+function fit() {                         // 내용 높이에 맞춰 iframe 높이 조절 (아래 날짜가 잘리지 않게)
+  try { const h = Math.ceil(document.body.scrollHeight) + 2;
+        if (W.frameElement && W.frameElement.style.height !== h + 'px') W.frameElement.style.height = h + 'px'; } catch (e) {}
+}
+function clampView() {
+  cnt = Math.max(Math.min(MIN, N), Math.min(N, Math.round(cnt)));
+  start = Math.max(0, Math.min(N - cnt, Math.round(start)));
+}
+function draw() {
+  clampView();
+  const dpr = W.devicePixelRatio || 1, w = wrap.clientWidth, h = wrap.clientHeight;
+  if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
+  const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, w, h);
+  let mx = 1; for (let i = start; i < start + cnt; i++) mx = Math.max(mx, D.v[i]);
+  const bw = w / cnt, top = h * 0.97;
+  for (let i = start; i < start + cnt; i++) {
+    const x = (i - start) * bw, bh = D.v[i] / mx * top;
+    g.globalAlpha = (i === N - 1 || i === sel) ? 1 : 0.5;
+    g.fillStyle = D.p[i] >= 0 ? '#e0262b' : '#1e5bd8';
+    const gap = bw > 4 ? bw * 0.15 : 0;
+    g.fillRect(x + gap, h - bh, Math.max(bw - gap * 2, 0.7), bh);
+    if (i === sel) { g.globalAlpha = 1; g.strokeStyle = '#333'; g.lineWidth = 1.5;
+      g.strokeRect(x + gap, h - bh, Math.max(bw - gap * 2, 0.7), bh); }
+  }
+  g.globalAlpha = 1; g.strokeStyle = '#888'; g.lineWidth = 1.3; g.setLineDash([4, 3]); g.beginPath();
+  let on = false;
+  for (let i = start; i < start + cnt; i++) {
+    if (D.m[i] == null) continue;
+    const x = (i - start + 0.5) * bw, y = h - D.m[i] / mx * top;
+    on ? g.lineTo(x, y) : g.moveTo(x, y); on = true;
+  }
+  g.stroke(); g.setLineDash([]);
+  $('ttl').innerHTML = `거래량 ${cnt}일 <span style="color:#e0262b">■</span>상승 `
+    + `<span style="color:#1e5bd8">■</span>하락 ┄20일평균`;
+  $('d0').textContent = D.d[start]; $('d1').textContent = D.d[start + cnt - 1];
+  $('mx').textContent = '최대 ' + fmt(mx);
+  if (sel >= 0) {
+    const c = D.p[sel] >= 0 ? '#e0262b' : '#1e5bd8';
+    const r = D.m[sel] ? ` · 20일평균의 ${(D.v[sel] / D.m[sel]).toFixed(1)}배` : '';
+    $('info').innerHTML = `<b>${D.d[sel]}</b> · 거래량 <b>${fmt(D.v[sel])}</b>${r} · 종가 `
+      + `<b style="color:${c}">${fmt(D.c[sel])} (${D.p[sel] >= 0 ? '+' : ''}${D.p[sel].toFixed(2)}%)</b>`;
+  } else $('info').innerHTML = HINT;
+  fit();
+}
+const zoomAt = (f, ncnt) => {            // 화면의 f(0~1) 위치를 고정한 채 보이는 봉 수 변경
+  const anchor = start + f * cnt; cnt = ncnt; start = anchor - f * cnt; draw();
+};
+const reset = () => { cnt = Math.min(BASE, N); start = N - cnt; sel = -1; draw(); };
+$('zin').onclick = () => zoomAt(1, cnt / 1.5);
+$('zout').onclick = () => zoomAt(1, cnt * 1.5);
+$('zreset').onclick = reset;
+
+// 손가락·마우스 제스처: 두 손가락 = 확대·축소, 한 손가락 끌기 = 좌우 이동, 짧게 누름 = 수치, 두 번 누름 = 원래대로
+const pts = new Map(); let gs = null, lastTap = 0;
+const lx = e => e.clientX - wrap.getBoundingClientRect().left;
+function begin() {
+  const a = [...pts.values()];
+  if (a.length >= 2) gs = {t: 'pinch', d0: Math.abs(a[0].x - a[1].x) || 1, c0: cnt,
+    f: ((a[0].x + a[1].x) / 2) / wrap.clientWidth, s0: start};
+  else if (a.length === 1) gs = {t: 'pan', x0: a[0].x, y0: a[0].y, s0: start, moved: false, t0: Date.now()};
+  else gs = null;
+}
+wrap.addEventListener('pointerdown', e => {
+  try { wrap.setPointerCapture(e.pointerId); } catch (_) {}
+  pts.set(e.pointerId, {x: lx(e), y: e.clientY}); begin();
+});
+wrap.addEventListener('pointermove', e => {
+  if (!pts.has(e.pointerId) || !gs) return;
+  pts.set(e.pointerId, {x: lx(e), y: e.clientY});
+  const a = [...pts.values()];
+  if (gs.t === 'pinch' && a.length >= 2) {
+    const d = Math.max(Math.abs(a[0].x - a[1].x), 8);
+    const anchor = gs.s0 + gs.f * gs.c0;
+    cnt = gs.c0 * gs.d0 / d; clampView(); start = anchor - gs.f * cnt; draw();
+  } else if (gs.t === 'pan') {
+    const dx = a[0].x - gs.x0;
+    if (Math.abs(dx) > 6 || Math.abs(a[0].y - gs.y0) > 6) gs.moved = true;
+    if (gs.moved) { start = gs.s0 - dx / (wrap.clientWidth / cnt); draw(); }
+  }
+});
+const end = e => {
+  if (!pts.has(e.pointerId)) return;
+  const was = gs; pts.delete(e.pointerId);
+  if (was && was.t === 'pan' && !was.moved && pts.size === 0 && e.type === 'pointerup') {
+    const now = Date.now();
+    if (now - lastTap < 300) { reset(); lastTap = 0; return; }
+    lastTap = now;
+    const i = start + Math.floor(lx(e) / (wrap.clientWidth / cnt));
+    sel = (i === sel) ? -1 : Math.max(start, Math.min(start + cnt - 1, i)); draw();
+  }
+  begin(); if (gs && gs.t === 'pan') gs.moved = true;   // 두 손가락 중 하나만 뗀 경우 수치 선택 안 함
+};
+wrap.addEventListener('pointerup', end); wrap.addEventListener('pointercancel', end);
+wrap.addEventListener('wheel', e => {                     // PC: 마우스 휠로 확대·축소
+  e.preventDefault(); zoomAt(lx(e) / wrap.clientWidth, cnt * (e.deltaY > 0 ? 1.2 : 1 / 1.2));
+}, {passive: false});
+W.addEventListener('resize', draw);
+
+// 위쪽 '거래량' 칸(체크박스)을 누를 때만 이 그래프가 보이도록
+function link() {
+  let box = null, chk = null;
+  try {
+    box = W.frameElement && (W.frameElement.closest('[data-testid="stElementContainer"]')
+      || W.frameElement.closest('.element-container') || W.frameElement.parentElement);
+    chk = W.parent.document.getElementById(CHK);
+  } catch (e) { draw(); return; }                        // 접근이 막히면 그냥 항상 보이게
+  if (!chk) { setTimeout(link, 200); return; }
+  const sync = () => { if (box) box.style.display = chk.checked ? '' : 'none'; if (chk.checked) draw(); };
+  chk.addEventListener('change', sync); sync();
+}
+try { if (W.frameElement) { const b = W.frameElement.closest('[data-testid="stElementContainer"]'); if (b) b.style.display = 'none'; } } catch (e) {}
+link(); draw();
+</script></body></html>"""
+
+
+def 거래량_그래프(df, 코드, 일수=250):
+    """거래량 막대그래프 (위쪽 '거래량' 칸을 누르면 펼쳐짐).
+    상승일 빨강·하락일 파랑, 점선은 20일 평균. 처음엔 최근 60거래일, 최대 1년(약 250거래일)까지.
+    두 손가락으로 확대·축소, 한 손가락으로 좌우 이동, 막대를 누르면 그날 수치, 두 번 누르면 원래대로.
+    PC에서는 마우스 휠로 확대·축소. (손가락 제스처는 스크립트가 필요해 components.html 안에서 그림)"""
+    d = df.tail(일수 + 20)
+    평균20 = d["Volume"].rolling(20).mean()
+    등락 = (d["Close"] / d["Close"].shift(1) - 1) * 100
+    d, 평균20, 등락 = d.tail(일수), 평균20.tail(일수), 등락.tail(일수)
+    자료 = {
+        "d": [f"{x:%Y-%m-%d}" for x in d.index],
+        "v": [float(x) for x in d["Volume"]],
+        "c": [float(x) for x in d["Close"]],
+        "p": [round(float(x), 2) if pd.notna(x) else 0.0 for x in 등락],
+        "m": [round(float(x)) if pd.notna(x) else None for x in 평균20],
+    }
+    html = (_거래량_HTML.replace("__DATA__", json.dumps(자료).replace("</", "<\\/"))
+            .replace("__CHK__", json.dumps(f"vol-{코드}")))
+    components.html(html, height=250)
+
+
+def 시세값(df):
+    """(현재가, 대비, 등락률%, 거래량, 색, 기호) — 영웅문처럼 상승 빨강▲, 하락 파랑▼, 보합 회색"""
+    현재 = float(df["Close"].iloc[-1])
+    전일 = float(df["Close"].iloc[-2]) if len(df) > 1 else 현재
+    대비 = 현재 - 전일
+    등락률 = 대비 / 전일 * 100 if 전일 else 0.0
+    거래량 = float(df["Volume"].iloc[-1])
+    if 대비 > 0:
+        색, 기호 = "#e0262b", "▲"
+    elif 대비 < 0:
+        색, 기호 = "#1e5bd8", "▼"
+    else:
+        색, 기호 = "#888", ""
+    return 현재, 대비, 등락률, 거래량, 색, 기호
+
+
+def 시세_머리(이름, 코드, df):
+    """종목명 오른쪽에 현재가 · 대비(등락) · 거래량 (영웅문처럼 상승 빨강▲, 하락 파랑▼)
+    거래량 칸을 누르면 아래에 거래량 그래프가 펼쳐짐 (다시 누르면 접힘)"""
+    현재, 대비, 등락률, 거래량, 색, 기호 = 시세값(df)
+    # 한 행 고정(모바일 포함): 화면 폭(vw)에 맞춰 글자 크기를 줄임 (긴 종목명만 칸 안에서 줄바꿈)
+    #   1행: 종목명 | 현재가 | 등락(대비) | 거래량▾   (필드명 가운데 정렬)
+    #   2행: (코드) |  금액  |   ▲대비    |  수량
+    #   3행:        |        |  (+1.71%)  |
+    # 거래량 칸은 <label>이라 누르면 숨은 체크박스가 바뀌고, 아래 거래량_그래프가 이를 보고 펼치거나 숨김
+    라벨 = "font-size:clamp(10px,3vw,13px);color:#888;text-align:center;align-self:end"
+    값 = "font-size:clamp(13px,4vw,22px);font-weight:700;text-align:center"
+    작은값 = "font-size:clamp(11px,3.4vw,17px);font-weight:700;text-align:center"
+    누름 = "cursor:pointer;-webkit-tap-highlight-color:transparent;user-select:none"
+    id_ = f"vol-{코드}"
+    st.markdown(f"""<div class="시세머리">
+<style>
+#{id_} {{ display:none; }}
+#{id_}:checked ~ div .volarrow {{ display:inline-block; transform:rotate(180deg); }}
+</style>
+<input type="checkbox" id="{id_}">
+<div style="display:grid;grid-template-columns:minmax(0,max-content) repeat(3,max-content);justify-content:start;
+            column-gap:clamp(7px,2.6vw,32px);row-gap:1px;white-space:nowrap;
+            line-height:1.25;margin:0.4em 0 0.2em">
+  <div style="font-size:clamp(16px,5vw,30px);font-weight:800;white-space:normal;
+              word-break:break-all;line-height:1.15;align-self:end">{이름}</div>
+  <div style="{라벨}">현재가</div>
+  <div style="{라벨}">등락(대비)</div>
+  <label for="{id_}" style="{라벨};{누름}">거래량<span class="volarrow" style="display:inline-block">▾</span></label>
+  <div style="font-size:clamp(11px,3.4vw,15px);color:#888">({코드})</div>
+  <div style="{값};color:{색}">{현재:,.0f}</div>
+  <div style="{값};color:{색}">{기호}{abs(대비):,.0f}</div>
+  <label for="{id_}" style="{값};{누름};text-decoration:underline dotted #aaa;text-underline-offset:4px">{거래량:,.0f}</label>
+  <div></div><div></div>
+  <div style="{작은값};color:{색}">({등락률:+.2f}%)</div>
+  <div></div>
+</div>
+</div>""", unsafe_allow_html=True)
+    거래량_그래프(df, 코드)
+    st.caption(f"기준: {df.index[-1]:%Y-%m-%d} 거래일 (장중에는 지연 시세, 최대 10분 캐시)")
+
+
 def 한종목(코드, 이름):
     with st.spinner(f"{이름} 주가를 불러오는 중..."):
         try:
@@ -676,11 +1047,8 @@ def 한종목(코드, 이름):
         except Exception as ex:
             st.error(f"{이름}: 주가를 불러오지 못했습니다 ({ex}). 인터넷 연결을 확인하세요.")
             return
-    st.markdown(f"## {이름} <span style='font-size:16px;color:#888'>({코드})</span>",
-                unsafe_allow_html=True)
-    현재 = df["Close"].iloc[-1]
-    등락 = 현재 / df["Close"].iloc[-2] - 1
-    st.caption(f"마지막 거래일 {df.index[-1]:%Y-%m-%d} · 종가 {현재:,.0f}원 ({등락 * 100:+.2f}%)")
+    시세_머리(이름, 코드, df)
+    관심_버튼(코드, 이름)
     알림_버튼(코드, 이름)
 
     if len(df) <= sc.바닥_기간 + 1:
@@ -726,6 +1094,10 @@ div[data-testid="stTextInput"] input, .stTextInput input {
     font-size: 21px !important; font-weight: 700 !important; height: 2.4em; }
 div[data-testid="stTextInput"] input::placeholder, .stTextInput input::placeholder {
     font-size: 17px; font-weight: 400; }
+/* '판단하기' 버튼: 굵고 크게 */
+div[data-testid="stFormSubmitButton"] button { min-height: 3em; }
+div[data-testid="stFormSubmitButton"] button p {
+    font-size: 22px !important; font-weight: 800 !important; }
 </style>""", unsafe_allow_html=True)
 
 # 제목: 화면 폭에 맞춰 글자 크기가 줄어들어 모바일에서도 항상 한 줄
@@ -745,6 +1117,28 @@ now = pd.Timestamp.now(tz="Asia/Seoul")
 if now.weekday() < 5 and 9 <= now.hour < 16:
     st.info("지금은 장중입니다. 오늘 거래량·종가가 아직 확정되지 않아 판정이 바뀔 수 있어요. "
             "정확한 판단은 장 마감(15:30) 이후에 하세요.")
+
+# 관심종목 목록: 휴대폰에서도 칸이 아래로 쌓이지 않고 한 줄로 (이 상자 안에서만 적용)
+st.markdown("""<style>
+.st-key-watchlist_box div[data-testid="stHorizontalBlock"] {
+    flex-wrap: nowrap !important; gap: 0.35rem !important; align-items: center; }
+.st-key-watchlist_box div[data-testid="stColumn"], .st-key-watchlist_box div[data-testid="column"] {
+    min-width: 0 !important; }
+.st-key-watchlist_box div[data-testid="stVerticalBlock"] { gap: 0.1rem; }
+.st-key-watchlist_box .wl-h { font-size: clamp(10px,3vw,13px); color: #888; text-align: center;
+    border-bottom: 1px solid rgba(128,128,128,.3); padding-bottom: 2px; }
+.st-key-watchlist_box .wl-v { font-size: clamp(12px,3.8vw,17px); font-weight: 700; text-align: center;
+    white-space: nowrap; line-height: 1.2; }
+.st-key-watchlist_box .wl-s { font-size: clamp(10px,3vw,13px); }
+.st-key-watchlist_box .wl-code { font-size: clamp(10px,2.8vw,12px); color: #888; line-height: 1; }
+.st-key-watchlist_box button { min-height: 0; padding: 0 2px; }
+.st-key-watchlist_box div[data-testid="stColumn"]:first-child button { width: 100%; justify-content: flex-start; }
+.st-key-watchlist_box div[data-testid="stColumn"]:first-child button div { justify-content: flex-start; }
+.st-key-watchlist_box button p { font-size: clamp(13px,3.9vw,17px); font-weight: 700; text-align: left;
+    white-space: normal; word-break: break-all; line-height: 1.15; }
+.st-key-watchlist_box div[data-testid="stMarkdownContainer"] p { margin: 0; }
+</style>""", unsafe_allow_html=True)
+관심종목_화면()
 
 with st.form("입력"):
     입력 = st.text_input("종목명 (여러 개는 쉼표로 구분)", placeholder="예: 삼성전자, 에코프로비엠")
@@ -874,6 +1268,7 @@ try {
 
 if 눌림 and 입력.strip():
     st.session_state["검색"] = [x.strip() for x in 입력.split(",") if x.strip()]
+    st.session_state["관심_선택"] = None
 
 for 항목 in st.session_state.get("검색", []):
     try:
