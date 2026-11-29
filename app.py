@@ -1134,13 +1134,19 @@ st.markdown("""<style>
 .st-key-watchlist_box button { min-height: 0; padding: 0 2px; }
 .st-key-watchlist_box div[data-testid="stColumn"]:first-child button { width: 100%; justify-content: flex-start; }
 .st-key-watchlist_box div[data-testid="stColumn"]:first-child button div { justify-content: flex-start; }
+/* 종목명 칸: 필드명·종목명·코드 모두 왼쪽 정렬 */
+.st-key-watchlist_box div[data-testid="stColumn"]:first-child .wl-h { text-align: left; padding-left: 2px; }
+.st-key-watchlist_box div[data-testid="stColumn"]:first-child div[data-testid="stButton"] { width: 100%; }
+.st-key-watchlist_box div[data-testid="stColumn"]:first-child button div[data-testid="stMarkdownContainer"] {
+    width: 100%; text-align: left; }
+.st-key-watchlist_box div[data-testid="stColumn"]:first-child .wl-code { padding-left: 2px; }
 .st-key-watchlist_box button p { font-size: clamp(13px,3.9vw,17px); font-weight: 700; text-align: left;
     white-space: normal; word-break: break-all; line-height: 1.15; }
 .st-key-watchlist_box div[data-testid="stMarkdownContainer"] p { margin: 0; }
 </style>""", unsafe_allow_html=True)
 관심종목_화면()
 
-with st.form("입력"):
+with st.form("입력", clear_on_submit=True):   # 판단하기 누른 뒤에도 입력칸 비움
     입력 = st.text_input("종목명 (여러 개는 쉼표로 구분)", placeholder="예: 삼성전자, 에코프로비엠")
     눌림 = 꽉차게(st.form_submit_button, "판단하기", type="primary")
 
@@ -1182,6 +1188,14 @@ function main() {
   const setVal = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
   const norm = s => s.replace(/\\s/g, '').toUpperCase();
   let inp = null, items = [], idx = -1, lastQ = null;
+  // 마지막으로 누른 곳 (입력칸 포커스가 떠날 때 '판단하기'·자동완성 목록을 누른 것인지 구분)
+  let lastDown = null, lastDownAt = 0;
+  doc.addEventListener('pointerdown', e => { lastDown = e.target; lastDownAt = Date.now(); }, true);
+  const 지우기 = el => {
+    if (!el || !el.value) return;
+    setVal.call(el, '');
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+  };
 
   const split = v => { const i = v.lastIndexOf(','); return {head: i < 0 ? '' : v.slice(0, i + 1), tok: v.slice(i + 1)}; };
   const hide = () => { box.style.display = 'none'; items = []; idx = -1; lastQ = null; };
@@ -1240,7 +1254,16 @@ function main() {
     el.addEventListener('input', render);
     el.addEventListener('compositionupdate', () => setTimeout(render, 0));
     el.addEventListener('focus', () => { lastQ = null; render(); });
-    el.addEventListener('blur', () => setTimeout(hide, 200));
+    // 포커스가 입력칸을 떠나면 입력 내용을 지움.
+    // 단, '판단하기' 버튼이나 자동완성 목록을 눌러 떠난 경우는 지우지 않음 (검색은 해야 하므로)
+    el.addEventListener('blur', () => {
+      setTimeout(hide, 200);
+      const t = Date.now() - lastDownAt < 1000 ? lastDown : null;
+      const 제출 = t && t.closest && t.closest('[data-testid="stFormSubmitButton"], button[kind*="FormSubmit"]');
+      const 목록 = t && box.contains(t);
+      if (제출 || 목록) return;
+      setTimeout(() => { if (doc.activeElement !== el) 지우기(el); }, 150);
+    });
     el.addEventListener('keydown', e => {
       if (box.style.display === 'none' || !items.length) return;
       if (e.key === 'ArrowDown') { idx = Math.min(idx + 1, items.length - 1); paint(); e.preventDefault(); }
