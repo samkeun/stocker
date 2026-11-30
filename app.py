@@ -65,7 +65,7 @@ def _숫자(v):
         return None
 
 
-@st.cache_data(ttl=5, show_spinner=False)
+@st.cache_data(ttl=6, show_spinner=False)   # 갱신주기(7초)보다 짧게: 매번 새 값, 같은 6초 안 여러 사용자는 한 번만 요청
 def 실시간시세(종류, 코드들):
     """종류: "stock" 또는 "index", 코드들: 튜플
     → {코드: (현재가, 대비, 등락률%, 거래량)}"""
@@ -95,7 +95,7 @@ def _장중():
     return 지금.weekday() < 5 and "08:00" <= 지금.strftime("%H:%M") <= "20:00"
 
 
-갱신주기 = 10 if _장중() else 60   # 관심종목 · 지수 자동 갱신 간격(초)
+갱신주기 = 7 if _장중() else 60   # 관심종목 · 지수 자동 갱신 간격(초) — 네이버 권장 간격(pollingInterval 7초)
 
 
 def _자동갱신(주기):
@@ -336,7 +336,7 @@ def 지수_줄():
                 f"<span style='font-size:clamp(11px,3.3vw,14px);font-weight:700'>{이름}</span>"
                 f"<span style='font-size:clamp(13px,3.9vw,17px);font-weight:700;color:{색}'>{현재:,.2f}</span>"
                 f"<span style='font-size:clamp(10px,3.1vw,13px);color:{색};line-height:1.15;text-align:right'>"
-                f"{기호}{abs(대비):,.2f}<br>{등락률:+.2f}%</span></div>")
+                f"{기호}{abs(대비):,.2f}<br><span style='font-size:clamp(11px,3.5vw,15px)'>{등락률:+.2f}%</span></span></div>")
         except Exception:
             칸들.append(f"<div style='text-align:center;color:#888;font-size:13px'>{이름} -</div>")
     st.markdown(
@@ -1743,7 +1743,7 @@ st.markdown("""<style>
     border-bottom: 1px solid rgba(128,128,128,.3); padding-bottom: 2px; }
 .st-key-watchlist_box .wl-v { font-size: clamp(12px,3.8vw,17px); font-weight: 700; text-align: center;
     white-space: nowrap; line-height: 1.2; }
-.st-key-watchlist_box .wl-s { font-size: clamp(10px,3vw,13px); }
+.st-key-watchlist_box .wl-s { font-size: clamp(11px,3.5vw,15px); }
 .st-key-watchlist_box .wl-code { font-size: clamp(10px,2.8vw,12px); color: #888; line-height: 1; }
 .st-key-watchlist_box button { min-height: 0; padding: 0 2px; }
 .st-key-watchlist_box div[data-testid="stColumn"]:first-child button { width: 100%; justify-content: flex-start; }
