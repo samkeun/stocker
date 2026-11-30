@@ -51,6 +51,68 @@ def 지수(시장):
     return sc.지수_불러오기(시장)
 
 
+# ─────────────────────────────────────────────
+# 실시간 시세 (네이버 증권 실시간 API — 지연 없음, 여러 종목 한 번에)
+#   관심종목 목록 · 코스피/코스닥 지수 줄에 사용. 실패하면 위의 일봉 데이터로 대신 표시
+# ─────────────────────────────────────────────
+_실시간_URL = "https://polling.finance.naver.com/api/realtime/domestic/{}/{}"
+
+
+def _숫자(v):
+    try:
+        return float(str(v).replace(",", ""))
+    except (TypeError, ValueError):
+        return None
+
+
+@st.cache_data(ttl=5, show_spinner=False)
+def 실시간시세(종류, 코드들):
+    """종류: "stock" 또는 "index", 코드들: 튜플
+    → {코드: (현재가, 대비, 등락률%, 거래량)}"""
+    import requests
+    결과 = {}
+    코드들 = list(코드들)
+    for i in range(0, len(코드들), 30):
+        r = requests.get(_실시간_URL.format(종류, ",".join(코드들[i:i + 30])), timeout=5,
+                         headers={"User-Agent": "Mozilla/5.0"})
+        r.raise_for_status()
+        for x in r.json().get("datas", []):
+            현재 = _숫자(x.get("closePriceRaw") or x.get("closePrice"))
+            if 현재 is None:
+                continue
+            대비 = abs(_숫자(x.get("compareToPreviousClosePriceRaw") or x.get("compareToPreviousClosePrice")) or 0)
+            등락률 = abs(_숫자(x.get("fluctuationsRatioRaw") or x.get("fluctuationsRatio")) or 0)
+            방향 = str((x.get("compareToPreviousPrice") or {}).get("code", "3"))
+            부호 = 1 if 방향 in ("1", "2") else (-1 if 방향 in ("4", "5") else 0)
+            거래량 = _숫자(x.get("accumulatedTradingVolumeRaw") or x.get("accumulatedTradingVolume")) or 0
+            결과[x.get("itemCode")] = (현재, 부호 * 대비, 부호 * 등락률, 거래량)
+    return 결과
+
+
+def _장중():
+    """평일 08:00~20:00 (정규장 + NXT 거래시간) 이면 True"""
+    지금 = pd.Timestamp.now(tz="Asia/Seoul")
+    return 지금.weekday() < 5 and "08:00" <= 지금.strftime("%H:%M") <= "20:00"
+
+
+갱신주기 = 10 if _장중() else 60   # 관심종목 · 지수 자동 갱신 간격(초)
+
+
+def _자동갱신(주기):
+    """st.fragment(run_every=...) — 이 부분만 주기적으로 다시 그림 (옛 Streamlit이면 그냥 한 번)"""
+    조각 = getattr(st, "fragment", None)
+    if 조각 is None:
+        return lambda f: f
+    return 조각(run_every=주기)
+
+
+def _앱_다시():
+    try:
+        st.rerun(scope="app")
+    except TypeError:
+        st.rerun()
+
+
 @st.cache_data(ttl=600, show_spinner=False)
 def 긴주가(코드):
     """그래프용 10년치 일봉 (3년·10년 그래프를 볼 때만 불러옴)"""
@@ -199,6 +261,7 @@ def _관심_보기(코드):
     """목록에서 종목을 누르면 아래에 그 종목 판단 화면을 보여줌"""
     st.session_state["검색"] = [코드]
     st.session_state["관심_선택"] = 코드
+    st.session_state["_앱_다시"] = True
 
 
 def _관심_모두보기(코드들):
@@ -208,6 +271,7 @@ def _관심_모두보기(코드들):
 
 def _관심_빼기(코드):
     알림_바꾸기(사용자, lambda s: s["관심"].pop(코드, None))
+    st.session_state["_앱_다시"] = True
 
 
 def _관심_옮기기(코드, 방향):
@@ -235,12 +299,37 @@ def _글자버튼(라벨, **kw):
         return st.button(라벨, **kw)
 
 
+def 관심_시세(코드들):
+    """{코드: 시세값 튜플 또는 None} — 실시간 우선, 안 되면 일봉 데이터"""
+    try:
+        실시간 = 실시간시세("stock", tuple(코드들))
+    except Exception:
+        실시간 = {}
+    결과 = {}
+    for 코드 in 코드들:
+        try:
+            결과[코드] = _시세튜플(*실시간[코드]) if 코드 in 실시간 else 시세값(주가(코드))
+        except Exception:
+            결과[코드] = None
+    return 결과
+
+
+def 지수_시세(시장):
+    try:
+        t = 실시간시세("index", ("KOSPI", "KOSDAQ")).get(시장)
+        if t:
+            return _시세튜플(*t)
+    except Exception:
+        pass
+    return 시세값(지수(시장))
+
+
 def 지수_줄():
     """관심종목 목록 맨 아래 한 줄: 코스피 · 코스닥 현재 지수, 등락, 등락% (영웅문 하단 지수 표시처럼)"""
     칸들 = []
     for 시장, 이름 in (("KOSPI", "코스피"), ("KOSDAQ", "코스닥")):
         try:
-            현재, 대비, 등락률, _, 색, 기호 = 시세값(지수(시장))
+            현재, 대비, 등락률, _, 색, 기호 = 지수_시세(시장)
             칸들.append(
                 f"<div style='display:flex;align-items:baseline;justify-content:center;gap:6px;"
                 f"white-space:nowrap;min-width:0'>"
@@ -258,6 +347,59 @@ def 지수_줄():
         unsafe_allow_html=True)
 
 
+@_자동갱신(갱신주기)
+def _관심_시세판():
+    """관심종목 시세 줄 + 지수 줄 — 갱신주기(초)마다 이 부분만 새로 그림"""
+    if st.session_state.pop("_앱_다시", False) and hasattr(st, "fragment"):
+        _앱_다시()      # 종목을 눌렀거나 뺐으면 아래 판단 화면까지 전체를 다시 그림
+    관심 = 관심_목록() or {}
+    if not 관심:
+        return
+    편집 = st.session_state.get("관심_편집", False)
+    알림종목 = (알림설정(사용자) or {"종목": {}})["종목"]
+    선택 = st.session_state.get("관심_선택")
+    with _키_컨테이너("watchlist_box"):
+        # 편집할 때는 거래량 칸 대신 ↑ ↓ ✕ 버튼 (휴대폰 한 줄 유지)
+        비율 = [1.5, 1, 1.05] + ([0.45, 0.45, 0.45] if 편집 else [1.25])
+        머리 = st.columns(비율, vertical_alignment="bottom")
+        for 칸, 글 in zip(머리, ["종목명", "현재가", "등락(대비)"] + (["순서", "", "빼기"] if 편집 else ["거래량"])):
+            칸.markdown(f"<div class='wl-h'>{글}</div>", unsafe_allow_html=True)
+        목록 = list(관심.items())
+        시세들 = 관심_시세([c for c, _ in 목록])
+        for i, (코드, 이름) in enumerate(목록):
+            칸 = st.columns(비율, vertical_alignment="center")
+            with 칸[0]:
+                표시 = ("▶ " if 코드 == 선택 else "") + 이름 + (" 🔔" if 코드 in 알림종목 else "")
+                _글자버튼(표시, key=f"관심보기_{코드}", on_click=_관심_보기, args=(코드,),
+                         help=f"{이름}({코드}) 매수·매도 판단 보기")
+                칸[0].markdown(f"<div class='wl-code'>{코드}</div>", unsafe_allow_html=True)
+            try:
+                현재, 대비, 등락률, 거래량, 색, 기호 = 시세들[코드]
+                칸[1].markdown(f"<div class='wl-v' style='color:{색}'>{현재:,.0f}</div>",
+                              unsafe_allow_html=True)
+                칸[2].markdown(f"<div class='wl-v' style='color:{색}'>{기호}{abs(대비):,.0f}"
+                              f"<div class='wl-s'>{등락률:+.2f}%</div></div>", unsafe_allow_html=True)
+                if not 편집:
+                    칸[3].markdown(f"<div class='wl-v'>{거래량:,.0f}</div>", unsafe_allow_html=True)
+            except Exception:
+                칸[1].markdown("<div class='wl-v' style='color:#888'>-</div>", unsafe_allow_html=True)
+                칸[2].markdown("<div class='wl-v' style='color:#888'>-</div>", unsafe_allow_html=True)
+                if not 편집:
+                    칸[3].markdown("<div class='wl-v' style='color:#888'>불러오기 실패</div>",
+                                  unsafe_allow_html=True)
+            if 편집:
+                a, b, c = 칸[3], 칸[4], 칸[5]
+                a.button("↑", key=f"관심위_{코드}", on_click=_관심_옮기기, args=(코드, -1),
+                             disabled=i == 0, help="위로")
+                b.button("↓", key=f"관심아래_{코드}", on_click=_관심_옮기기, args=(코드, 1),
+                             disabled=i == len(목록) - 1, help="아래로")
+                c.button("✕", key=f"관심빼기_{코드}", on_click=_관심_빼기, args=(코드,),
+                             help="관심종목에서 빼기")
+    지수_줄()
+    st.caption(f"🕒 {pd.Timestamp.now(tz='Asia/Seoul'):%H:%M:%S} 기준 · 실시간 시세 "
+               f"({갱신주기}초마다 자동 갱신)")
+
+
 def 관심종목_화면():
     """첫 화면 맨 위: ⭐ 관심종목 시세 목록 (처음부터 펼쳐져 있음)
     한 줄 = 종목명(코드) | 현재가 | 등락(대비) | 거래량 — 휴대폰에서도 한 줄.
@@ -272,53 +414,12 @@ def 관심종목_화면():
             st.caption("아직 관심종목이 없습니다. 아래에서 종목을 검색한 뒤 "
                        "**⭐ 관심종목에 추가**를 누르면 다음부터 여기서 바로 볼 수 있어요.")
             return
-        편집 = st.session_state.get("관심_편집", False)
-        알림종목 = (알림설정(사용자) or {"종목": {}})["종목"]
-        선택 = st.session_state.get("관심_선택")
-        with _키_컨테이너("watchlist_box"):
-            # 편집할 때는 거래량 칸 대신 ↑ ↓ ✕ 버튼 (휴대폰 한 줄 유지)
-            비율 = [1.5, 1, 1.05] + ([0.45, 0.45, 0.45] if 편집 else [1.25])
-            머리 = st.columns(비율, vertical_alignment="bottom")
-            for 칸, 글 in zip(머리, ["종목명", "현재가", "등락(대비)"] + (["순서", "", "빼기"] if 편집 else ["거래량"])):
-                칸.markdown(f"<div class='wl-h'>{글}</div>", unsafe_allow_html=True)
-            목록 = list(관심.items())
-            with st.spinner("관심종목 시세를 불러오는 중..."):
-                for i, (코드, 이름) in enumerate(목록):
-                    칸 = st.columns(비율, vertical_alignment="center")
-                    with 칸[0]:
-                        표시 = ("▶ " if 코드 == 선택 else "") + 이름 + (" 🔔" if 코드 in 알림종목 else "")
-                        _글자버튼(표시, key=f"관심보기_{코드}", on_click=_관심_보기, args=(코드,),
-                                 help=f"{이름}({코드}) 매수·매도 판단 보기")
-                        칸[0].markdown(f"<div class='wl-code'>{코드}</div>", unsafe_allow_html=True)
-                    try:
-                        현재, 대비, 등락률, 거래량, 색, 기호 = 시세값(주가(코드))
-                        칸[1].markdown(f"<div class='wl-v' style='color:{색}'>{현재:,.0f}</div>",
-                                      unsafe_allow_html=True)
-                        칸[2].markdown(f"<div class='wl-v' style='color:{색}'>{기호}{abs(대비):,.0f}"
-                                      f"<div class='wl-s'>{등락률:+.2f}%</div></div>", unsafe_allow_html=True)
-                        if not 편집:
-                            칸[3].markdown(f"<div class='wl-v'>{거래량:,.0f}</div>", unsafe_allow_html=True)
-                    except Exception:
-                        칸[1].markdown("<div class='wl-v' style='color:#888'>-</div>", unsafe_allow_html=True)
-                        칸[2].markdown("<div class='wl-v' style='color:#888'>-</div>", unsafe_allow_html=True)
-                        if not 편집:
-                            칸[3].markdown("<div class='wl-v' style='color:#888'>불러오기 실패</div>",
-                                          unsafe_allow_html=True)
-                    if 편집:
-                        a, b, c = 칸[3], 칸[4], 칸[5]
-                        a.button("↑", key=f"관심위_{코드}", on_click=_관심_옮기기, args=(코드, -1),
-                                     disabled=i == 0, help="위로")
-                        b.button("↓", key=f"관심아래_{코드}", on_click=_관심_옮기기, args=(코드, 1),
-                                     disabled=i == len(목록) - 1, help="아래로")
-                        c.button("✕", key=f"관심빼기_{코드}", on_click=_관심_빼기, args=(코드,),
-                                     help="관심종목에서 빼기")
-        지수_줄()
+        _관심_시세판()
         a, b = st.columns(2)
         with a:
             꽉차게(st.button, "📋 모두 판단 보기", key="관심_모두", on_click=_관심_모두보기, args=(list(관심),))
         b.toggle("✏️ 편집 (순서·빼기)", key="관심_편집")
-        st.caption("종목명을 누르면 아래에 매수·매도 판단이 열립니다. 🔔 = 신호 메일 받는 종목 · "
-                   "시세는 최대 10분 지연")
+        st.caption("종목명을 누르면 아래에 매수·매도 판단이 열립니다. 🔔 = 신호 메일 받는 종목")
 
 
 # ─────────────────────────────────────────────
@@ -1185,6 +1286,10 @@ def 시세값(df):
     대비 = 현재 - 전일
     등락률 = 대비 / 전일 * 100 if 전일 else 0.0
     거래량 = float(df["Volume"].iloc[-1])
+    return _시세튜플(현재, 대비, 등락률, 거래량)
+
+
+def _시세튜플(현재, 대비, 등락률, 거래량):
     if 대비 > 0:
         색, 기호 = "#e0262b", "▲"
     elif 대비 < 0:
