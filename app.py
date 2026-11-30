@@ -68,7 +68,8 @@ def _숫자(v):
 @st.cache_data(ttl=6, show_spinner=False)   # 갱신주기(7초)보다 짧게: 매번 새 값, 같은 6초 안 여러 사용자는 한 번만 요청
 def 실시간시세(종류, 코드들):
     """종류: "stock" 또는 "index", 코드들: 튜플
-    → {코드: (현재가, 대비, 등락률%, 거래량)}"""
+    → {코드: (현재가, 대비, 등락률%, 거래량, NXT여부)}
+    NXT 프리마켓(08:00~08:50)·애프터마켓(15:30~20:00) 거래 중이면 NXT 가격으로 돌려줌 (대비·등락률은 전일 종가 기준)"""
     import requests
     결과 = {}
     코드들 = list(코드들)
@@ -85,7 +86,26 @@ def 실시간시세(종류, 코드들):
             방향 = str((x.get("compareToPreviousPrice") or {}).get("code", "3"))
             부호 = 1 if 방향 in ("1", "2") else (-1 if 방향 in ("4", "5") else 0)
             거래량 = _숫자(x.get("accumulatedTradingVolumeRaw") or x.get("accumulatedTradingVolume")) or 0
-            결과[x.get("itemCode")] = (현재, 부호 * 대비, 부호 * 등락률, 거래량)
+            넥스트 = False
+            o = x.get("overMarketPriceInfo") or {}
+            # 거래량: 영웅문 통합시세처럼 정규장(KRX) + NXT 합계 (같은 날짜끼리만 합침)
+            o거래량 = _숫자(o.get("accumulatedTradingVolumeRaw") or o.get("accumulatedTradingVolume"))
+            if o거래량:
+                krx날 = str(x.get("localTradedAt", ""))[:10]
+                nxt날 = str(o.get("localTradedAt", ""))[:10]
+                if nxt날 == krx날:
+                    거래량 += o거래량
+                elif nxt날 > krx날:          # 프리마켓: 정규장 값은 아직 전날 것 → 오늘 NXT 거래량만
+                    거래량 = o거래량
+            if o.get("overMarketStatus") == "OPEN" and o.get("tradingSessionType") not in (None, "REGULAR_MARKET"):
+                o현재 = _숫자(o.get("overPrice"))
+                if o현재:
+                    현재, 넥스트 = o현재, True
+                    대비 = abs(_숫자(o.get("compareToPreviousClosePrice")) or 0)
+                    등락률 = abs(_숫자(o.get("fluctuationsRatio")) or 0)
+                    방향 = str((o.get("compareToPreviousPrice") or {}).get("code", "3"))
+                    부호 = 1 if 방향 in ("1", "2") else (-1 if 방향 in ("4", "5") else 0)
+            결과[x.get("itemCode")] = (현재, 부호 * 대비, 부호 * 등락률, 거래량, 넥스트)
     return 결과
 
 
@@ -300,7 +320,7 @@ def _글자버튼(라벨, **kw):
 
 
 def 관심_시세(코드들):
-    """{코드: 시세값 튜플 또는 None} — 실시간 우선, 안 되면 일봉 데이터"""
+    """({코드: 시세값 튜플 또는 None}, NXT 가격인 코드 집합) — 실시간 우선, 안 되면 일봉 데이터"""
     try:
         실시간 = 실시간시세("stock", tuple(코드들))
     except Exception:
@@ -308,17 +328,17 @@ def 관심_시세(코드들):
     결과 = {}
     for 코드 in 코드들:
         try:
-            결과[코드] = _시세튜플(*실시간[코드]) if 코드 in 실시간 else 시세값(주가(코드))
+            결과[코드] = _시세튜플(*실시간[코드][:4]) if 코드 in 실시간 else 시세값(주가(코드))
         except Exception:
             결과[코드] = None
-    return 결과
+    return 결과, {c for c in 코드들 if c in 실시간 and 실시간[c][4]}
 
 
 def 지수_시세(시장):
     try:
         t = 실시간시세("index", ("KOSPI", "KOSDAQ")).get(시장)
         if t:
-            return _시세튜플(*t)
+            return _시세튜플(*t[:4])
     except Exception:
         pass
     return 시세값(지수(시장))
@@ -365,7 +385,7 @@ def _관심_시세판():
         for 칸, 글 in zip(머리, ["종목명", "현재가", "등락(대비)"] + (["순서", "", "빼기"] if 편집 else ["거래량"])):
             칸.markdown(f"<div class='wl-h'>{글}</div>", unsafe_allow_html=True)
         목록 = list(관심.items())
-        시세들 = 관심_시세([c for c, _ in 목록])
+        시세들, nxt = 관심_시세([c for c, _ in 목록])
         for i, (코드, 이름) in enumerate(목록):
             칸 = st.columns(비율, vertical_alignment="center")
             with 칸[0]:
@@ -375,7 +395,8 @@ def _관심_시세판():
                 칸[0].markdown(f"<div class='wl-code'>{코드}</div>", unsafe_allow_html=True)
             try:
                 현재, 대비, 등락률, 거래량, 색, 기호 = 시세들[코드]
-                칸[1].markdown(f"<div class='wl-v' style='color:{색}'>{현재:,.0f}</div>",
+                표 = "<div class='wl-code' style='text-align:center'>NXT</div>" if 코드 in nxt else ""
+                칸[1].markdown(f"<div class='wl-v' style='color:{색}'>{현재:,.0f}{표}</div>",
                               unsafe_allow_html=True)
                 칸[2].markdown(f"<div class='wl-v' style='color:{색}'>{기호}{abs(대비):,.0f}"
                               f"<div class='wl-s'>{등락률:+.2f}%</div></div>", unsafe_allow_html=True)
@@ -397,7 +418,8 @@ def _관심_시세판():
                              help="관심종목에서 빼기")
     지수_줄()
     st.caption(f"🕒 {pd.Timestamp.now(tz='Asia/Seoul'):%H:%M:%S} 기준 · 실시간 시세 "
-               f"({갱신주기}초마다 자동 갱신)")
+               + ("· NXT = 넥스트레이드 시간외 가격 " if nxt else "")
+               + f"({갱신주기}초마다 자동 갱신)")
 
 
 def 관심종목_화면():
@@ -1579,10 +1601,13 @@ def 와이코프_신호등(df):
         가격칸 = ("<div style='margin-top:10px;border-top:1px solid #ddd;padding-top:8px'>"
                 "<div style='font-size:13px;color:#666;margin-bottom:2px'>지켜볼 가격 (종가 기준)</div>"
                 + "".join(사다리) + "</div>")
+    # '기다리기 (뚜렷한 신호 없음)'은 좁은 화면에서도 한 줄로 — 화면 폭에 맞춰 글자 크기를 줄임
+    제목글씨 = ("font-size:clamp(14px,5.2vw,26px);white-space:nowrap"
+            if j["제목"] == "기다리기 (뚜렷한 신호 없음)" else "font-size:26px")
     st.markdown(
         f"<div style='border:2px solid {색};border-radius:10px;padding:12px 14px;margin:4px 0 6px 0'>"
         f"<div style='font-size:13px;color:#666'>와이코프로 본 지금 할 일 · {df.index[-1]:%Y-%m-%d} 종가 기준</div>"
-        f"<div style='font-size:26px;font-weight:800;color:{색};margin:2px 0'>{j['아이콘']} {j['제목']}</div>"
+        f"<div style='{제목글씨};font-weight:800;color:{색};margin:2px 0'>{j['아이콘']} {j['제목']}</div>"
         f"<div style='font-size:15px'>{j['설명']}</div>"
         f"{가격칸}"
         f"{_와이_진행줄('바닥 패턴 (매집) — 어디까지 왔나', wy.단계_매집, 매, '#2e7d32')}"
