@@ -1,0 +1,60 @@
+# Streamlit Community Cloud 앱(stocker7)이 잠들지 않도록 주기적으로 방문하고,
+# 잠들어 있으면 "Yes, get this app back up!" 버튼을 눌러 깨운다.
+
+name: Streamlit 앱 깨우기
+
+on:
+  schedule:
+    - cron: "0 */4 * * *"   # 4시간마다 (UTC 기준)
+  workflow_dispatch:         # Actions 화면에서 직접 실행
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      APP_URL: https://stocker7.streamlit.app/
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Playwright 설치
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+
+      - name: 앱 방문 후 잠들어 있으면 깨우기
+        shell: python
+        run: |
+          import os, sys
+          from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
+
+          url = os.environ["APP_URL"]
+          WAKE_TEXT = "get this app back up"
+
+          with sync_playwright() as p:
+              browser = p.chromium.launch()
+              page = browser.new_page()
+              page.goto(url, wait_until="domcontentloaded", timeout=60_000)
+              page.wait_for_timeout(8_000)
+
+              button = page.get_by_role("button", name=WAKE_TEXT)
+              if button.count() > 0:
+                  print("앱이 잠들어 있음 → 깨우기 버튼 클릭")
+                  button.first.click()
+                  try:
+                      button.first.wait_for(state="detached", timeout=180_000)
+                  except PWTimeout:
+                      pass
+                  page.wait_for_timeout(20_000)
+                  if page.get_by_role("button", name=WAKE_TEXT).count() > 0:
+                      print("깨우기 실패: 버튼이 아직 남아 있음")
+                      browser.close()
+                      sys.exit(1)
+                  print("앱 깨우기 완료")
+              else:
+                  page.wait_for_timeout(20_000)
+                  print("앱이 이미 깨어 있음 → 방문만 기록")
+
+              browser.close()
